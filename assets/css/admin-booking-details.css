@@ -1,0 +1,205 @@
+/* admin-booking-details.css
+   Parish Admin look: ivory cards, gold icon badges, serif headings.
+   Load AFTER style.css (uses its theme tokens; every var() has a fallback). */
+
+/* ==========================================================================
+   Page frame
+   ========================================================================== */
+.booking-detail-page .main { min-width: 0; }
+.booking-detail-page .topbar { margin-bottom: 22px; }
+.booking-detail-page .topbar h1 { margin-bottom: 5px; }
+
+/* ==========================================================================
+   Card grids
+   ========================================================================== */
+.booking-detail-page .main > .grid.two,
+.booking-detail-page .main > section.grid.two {
+  align-items: start;
+  gap: 20px;
+  margin-top: 20px !important;
+  margin-bottom: 0 !important;
+}
+.booking-detail-page .main > .grid.two > .card,
+.booking-detail-page .main > section.grid.two > .card {
+  align-self: start;
+  min-height: 0;
+  height: auto;
+}
+.booking-detail-page .main > section.card { margin-top: 20px !important; }
+.booking-detail-page .blessing-detail-grid { margin-top: 20px; }
+.booking-detail-page .mass-detail-grid { margin-bottom: 0; }
+
+/* ==========================================================================
+   Cards: ivory paper, soft gold border, warm shadow
+   ========================================================================== */
+.booking-detail-page .main .card {
+  min-width: 0;
+  padding: 26px 28px;
+  background: var(--paper, #FFFDF7);
+  border: 1px solid rgba(230, 211, 160, .55);
+  border-radius: var(--r, 22px);
+  box-shadow: var(--shadow, 0 2px 4px rgba(120, 86, 30, .04), 0 12px 32px rgba(120, 86, 30, .10));
+}
+.booking-detail-page .main .card:hover { border-color: var(--gold-soft, #E6D3A0); }
+
+/* ==========================================================================
+   Card headings: gold icon badge + serif title (as in the mockup)
+   ========================================================================== */
+.booking-detail-page .main .card h2 {
+  margin: 0 0 13px;
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-size: clamp(21px, 1.8vw, 26px);
+  line-height: 1.2;
+  color: var(--brown, #2E1F14);
+}
+.booking-detail-page .main > .grid.two > .card > h2,
+.booking-detail-page .main > section.card > h2,
+.booking-detail-page .blessing-detail-card > h2 {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #F0E4C4;
+}
+.booking-detail-page .main > .grid.two > .card > h2::before,
+.booking-detail-page .main > section.card > h2::before,
+.booking-detail-page .blessing-detail-card > h2::before {
+  content: "";
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='5' width='16' height='15' rx='2'/%3E%3Cpath d='M8 3v4M16 3v4M4 10h16'/%3E%3C/svg%3E") center / 24px no-repeat,
+    var(--gold-grad, linear-gradient(180deg, #C9A057 0%, #A67B2C 100%));
+  box-shadow: 0 8px 18px rgba(150, 106, 34, .26), inset 0 1px 0 rgba(255, 255, 255, .28);
+}
+
+/* ==========================================================================
+   Body text
+   ========================================================================== */
+.booking-detail-page .main .card p {
+  margin: 5px 0 11px;
+  line-height: 1.5;
+  color: var(--brown-2, #4A3322);
+  overflow-wrap: anywhere;
+}
+.booking-detail-page .main .card p:last-child { margin-bottom: 0; }
+.booking-detail-page .main .card p b,
+.booking-detail-page .main .card p strong {
+  color: var(--brown, #2E1F14);
+  font-weight: 600;
+}
+.booking-detail-page .main .card small.muted {
+  display: block;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--brown-medium, #6B5340);
+}
+.booking-detail-page .main .card .grid.two { gap: 12px; }
+.booking-detail-page .main .card ul,
+.booking-detail-page .main .card ol { margin: 8px 0 12px; padding-left: 22px; }
+.booking-detail-page .main .card li { margin-bottom: 6px; }
+.booking-detail-page .main .card li::marker { color: var(--gold, #B88A3A); }
+
+.booking-detail-page .blessing-detail-card p { margin: 4px 0 10px; }
+.booking-detail-page .blessing-detail-card h2 { margin-bottom: 18px; }
+
+/* ==========================================================================
+   Funeral fields: gold small-caps label above each value
+   ========================================================================== */
+.booking-detail-page .funeral-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 24px;
+}
+.booking-detail-page .funeral-fields > p {
+  margin: 0 !important;
+  padding: 12px 0;
+  border-bottom: 1px solid #F0E4C4;
+}
+.booking-detail-page .funeral-fields > p b {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--gold-deep, #8F6A24);
+}
+
+/* ==========================================================================
+   Status badges: pill with a dot, like "Active" in the mockup
+   ========================================================================== */
+.booking-detail-page .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 14px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.booking-detail-page .badge::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* ==========================================================================
+   Actions and forms inside cards
+   ========================================================================== */
+.booking-detail-page .main .card form { margin: 0; }
+.booking-detail-page .main .card .actions {
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid #F0E4C4;
+}
+.booking-detail-page .main .card .field + .actions { margin-top: 14px; }
+
+/* ==========================================================================
+   Tables inside cards
+   ========================================================================== */
+.booking-detail-page .main .card .table-wrap {
+  border: 1px solid #F0E4C4;
+  border-radius: var(--r-md, 16px);
+  background: #FFFDF8;
+}
+.booking-detail-page .main .card .table { min-width: 560px; }
+
+/* ==========================================================================
+   Mobile
+   ========================================================================== */
+@media (max-width: 750px) {
+  .booking-detail-page .main > .grid.two,
+  .booking-detail-page .main > section.grid.two {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 14px;
+    margin-top: 14px !important;
+  }
+  .booking-detail-page .main .card { padding: 18px 16px; }
+
+  .booking-detail-page .main > .grid.two > .card > h2,
+  .booking-detail-page .main > section.card > h2,
+  .booking-detail-page .blessing-detail-card > h2 {
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 14px;
+    font-size: 21px;
+  }
+  .booking-detail-page .main > .grid.two > .card > h2::before,
+  .booking-detail-page .main > section.card > h2::before,
+  .booking-detail-page .blessing-detail-card > h2::before {
+    flex-basis: 40px;
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background-size: 21px, auto;
+  }
+
+  .booking-detail-page .funeral-fields { grid-template-columns: 1fr; }
+  .booking-detail-page .main .card .actions .btn { flex: 1 1 100%; }
+}

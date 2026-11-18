@@ -1,0 +1,3014 @@
+@import url('https://fonts.googleapis.com/css2?family=EB+Garamond:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap');
+
+/* ==========================================================================
+   style.css
+   SMART PARISH — Stylesheet
+   Palette: Warm Ivory · Champagne Gold · Deep Brown
+   (Parish theme layer is merged at the end of this file, section 26)
+
+   TABLE OF CONTENTS
+    1. Design tokens
+    2. Reset and base
+    3. Typography
+    4. App shell (sidebar, topbar, main)
+    5. Layout primitives (grid, cards, stats)
+    6. Buttons
+    7. Forms
+    8. Tables, badges, notices
+    9. Public pages (landing, login)
+   10. Parishioner dashboard and appointments
+   11. Services catalogue and booking cards
+   12. Modals (booking, service, QR, success, error)
+   13. Time-slot picker
+   14. Payments and QR codes
+   15. Booking wizards (wedding, baptism, blessing, mass, funeral)
+   16. Wedding requirements and document review
+   17. Calendar and timeline
+   18. Announcements
+   19. Notifications
+   20. Profile and password fields
+   21. Live filter bars
+   22. Admin: services, accounts, resources, wedding, scanner
+   23. Mobile shell (≤ 760px)
+   24. Motion and polish
+   25. Accessibility and reduced motion
+   26. Parish theme layer (mockup look)
+   27. Sacred space layer
+   ========================================================================== */
+
+
+/* ==========================================================================
+   1. DESIGN TOKENS
+   ========================================================================== */
+:root {
+  /* Palette */
+  --ivory:        #FFF9ED;   /* page background */
+  --paper:        #FFFEFA;   /* cards, inputs */
+  --cream:        #F6E8C8;   /* soft fills */
+  --gold:         #D4AF37;   /* champagne gold — primary accent */
+  --gold-deep:    #A8841F;   /* gold for text/icons on light surfaces */
+  --gold-soft:    #E7CF82;   /* borders, dividers */
+  --gold-mist:    #F3E9C3;   /* tinted fills */
+  --brown:        #3B2A1F;   /* deep brown — text, sidebar */
+  --brown-2:      #4A3426;   /* sidebar gradient end */
+  --brown-medium: #5A4030;   /* secondary text */
+  --sage:         #6F7D4A;
+  --sage-bg:      #E9EDD5;
+  --rose:         #9A5555;
+  --rose-bg:      #F5E3DE;
+
+  /* Semantic aliases (kept for older markup) */
+  --bg: var(--ivory);
+  --card: var(--paper);
+  --soft: var(--cream);
+  --sand: var(--cream);
+  --sand2: var(--gold-soft);
+  --ink: var(--brown);
+  --muted: var(--brown-medium);
+  --navy: var(--brown);
+  --line: var(--gold-soft);
+  --border: var(--gold-soft);
+  --green: var(--sage);
+  --red: var(--rose);
+
+  /* Radii */
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r: 20px;
+  --r-lg: 26px;
+
+  /* Elevation */
+  --shadow: 0 1px 2px rgba(59,42,31,.04), 0 14px 34px rgba(59,42,31,.08);
+  --shadow-hover: 0 2px 4px rgba(59,42,31,.06), 0 20px 44px rgba(59,42,31,.14);
+  --shadow-modal: 0 30px 90px rgba(59,42,31,.30);
+
+  /* Type */
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-body: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Layout */
+  --sidebar-w: 264px;
+  --content-max: 1360px;
+  --main-pad: clamp(20px, 4vw, 56px);
+}
+
+
+/* ==========================================================================
+   2. RESET AND BASE
+   ========================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+
+html { background: var(--ivory); }
+
+body {
+  margin: 0;
+  color: var(--brown);
+  font: 15px/1.6 var(--font-body);
+  background:
+    radial-gradient(circle at 92% 0%, rgba(231,207,130,.28), transparent 30rem),
+    radial-gradient(circle at 0% 100%, rgba(246,232,200,.55), transparent 28rem),
+    var(--ivory);
+  -webkit-font-smoothing: antialiased;
+}
+body.modal-open { overflow: hidden; }
+
+a { color: inherit; text-decoration: none; }
+button, input, select, textarea { font: inherit; }
+hr { border: 0; border-top: 1px solid var(--gold-soft); }
+::selection { background: var(--gold-soft); color: var(--brown); }
+
+[hidden] { display: none !important; }
+
+
+/* ==========================================================================
+   3. TYPOGRAPHY
+   ========================================================================== */
+.serif, h1, h2, h3, h4 { font-family: var(--font-display); color: var(--brown); }
+
+h1 { font-size: 34px; line-height: 1.12; letter-spacing: -.01em; margin: 4px 0 0; }
+h2 { font-size: 23px; line-height: 1.2; margin: 0 0 16px; }
+
+.muted { color: var(--brown-medium); }
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--gold-deep);
+}
+.eyebrow::before {
+  content: "";
+  width: 22px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--gold);
+}
+
+
+/* ==========================================================================
+   4. APP SHELL
+   ========================================================================== */
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+/* ---- Sidebar ---- */
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  padding: 28px 16px;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  background: linear-gradient(180deg, #FBF5E7 0%, #F7EEDB 100%);
+  border-right: 1px solid var(--gold-soft);
+  box-shadow: 8px 0 30px rgba(59,42,31,.06);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px 28px;
+  font: 700 18px var(--font-display);
+  color: var(--brown);
+  flex-shrink: 0;
+}
+.brand-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--gold), var(--gold-soft));
+  color: var(--brown);
+  box-shadow: 0 0 0 3px rgba(231,207,130,.22), 0 8px 18px rgba(212,175,55,.28);
+}
+
+.nav { display: grid; gap: 4px; }
+.nav a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  min-height: 44px;
+  font-size: 15.5px;
+  border-radius: var(--r-md);
+  color: var(--brown-medium);
+  transition: background .18s ease, color .18s ease, transform .18s ease;
+}
+.nav a:hover {
+  background: rgba(231,207,130,.32);
+  color: var(--brown);
+  transform: translateX(2px);
+}
+.nav a.active {
+  background: linear-gradient(135deg, #C9A24E, #D3AF5E);
+  color: var(--brown);
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(160,124,40,.22);
+}
+.nav .bottom { margin-top: 24px; }
+
+/* Admin sidebar: daily tasks first, settings last, sign-out anchored */
+.admin-sidebar .admin-nav { display: flex; flex-direction: column; gap: 3px; flex: 1 0 auto; }
+.admin-sidebar .admin-nav a { flex-shrink: 0; padding: 9px 12px; min-height: 40px; }
+.admin-sidebar .admin-nav-heading {
+  margin: 14px 12px 4px;
+  padding-top: 14px;
+  border-top: 1px solid #EBDDB8;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--brown-medium);
+}
+.admin-sidebar .admin-nav .admin-signout {
+  margin-top: auto;
+  padding-top: 13px;
+  min-height: 48px;
+  border-top: 1px solid var(--gold-soft);
+  border-radius: 0;
+}
+
+/* ---- Main surface ---- */
+.main {
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--main-pad) 72px;
+}
+/* Page content is capped and centered; the banner (topbar) runs edge to edge */
+.main > *:not(.topbar) { max-width: var(--content-max); margin-inline: auto; }
+
+.topbar {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+  margin: 0 calc(-1 * var(--main-pad)) 34px;
+  padding: clamp(22px, 3vw, 34px) var(--main-pad) clamp(78px, 9vw, 118px);
+  color: #fff;
+  background:
+    radial-gradient(ellipse 60% 120% at 100% 0%, rgba(78,53,14,.72), transparent 62%),
+    radial-gradient(ellipse 50% 90% at 0% 100%, rgba(224,190,100,.35), transparent 60%),
+    linear-gradient(110deg, #B48D3B 0%, #A47B2A 52%, #8C6A21 100%);
+}
+/* Swooping ivory wave along the banner's lower edge */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: clamp(64px, 8vw, 112px);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 120' preserveAspectRatio='none'%3E%3Cpath d='M0,62 C320,112 720,104 1100,48 C1250,26 1380,8 1440,0 L1440,120 L0,120 Z' fill='%23F1DFA6' fill-opacity='.55'/%3E%3Cpath d='M0,92 C320,124 720,118 1100,72 C1250,52 1380,36 1440,24 L1440,120 L0,120 Z' fill='%23FFF9ED'/%3E%3C/svg%3E") center bottom / 100% 100% no-repeat;
+  pointer-events: none;
+}
+.topbar > * { position: relative; z-index: 1; }
+.topbar h1 { margin-top: 6px; color: #fff; font-size: clamp(34px, 4.4vw, 56px); letter-spacing: -.015em; text-shadow: 0 2px 14px rgba(60,40,10,.25); }
+.topbar .eyebrow { color: rgba(255,255,255,.86); font-size: 13px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; }
+.topbar .eyebrow::before { display: none; }
+.topbar p, .topbar .muted { max-width: 760px; margin: 12px 0 0; color: rgba(255,255,255,.92); font-size: 16px; line-height: 1.6; }
+/* Buttons that sit on the gold banner */
+.topbar .btn { background: rgba(255,253,247,.96); color: var(--brown); box-shadow: 0 6px 16px rgba(60,40,10,.22); }
+.topbar .btn.light { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.6); box-shadow: none; }
+.topbar .mobile-toggle { background: rgba(255,255,255,.18); color: #fff; border: 1px solid rgba(255,255,255,.45); box-shadow: none; }
+.topbar-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.mobile-toggle,
+.btn.mobile-toggle { display: none; }
+
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px 7px 8px;
+  background: rgba(255,255,255,.16);
+  border: 1px solid rgba(255,255,255,.4);
+  border-radius: 999px;
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+.user-avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.7);
+}
+.user-avatar-fallback { background: var(--brown); color: var(--ivory); font-weight: 700; }
+
+
+/* ==========================================================================
+   5. LAYOUT PRIMITIVES
+   ========================================================================== */
+.grid { display: grid; gap: 20px; }
+.grid > * { min-width: 0; }
+.stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.two { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.card {
+  background: var(--paper);
+  border: 1px solid #EDE1C2;
+  border-radius: var(--r);
+  padding: 24px;
+  box-shadow: var(--shadow);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.card:hover { border-color: var(--gold-soft); }
+
+/* Stat cards: a gold bar marks the figure */
+.stat { position: relative; overflow: hidden; }
+.stat::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 18px; bottom: 18px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: linear-gradient(180deg, var(--gold), var(--gold-soft));
+}
+.stat strong {
+  display: block;
+  margin-top: 8px;
+  font: 700 34px/1.1 var(--font-display);
+  color: var(--brown);
+}
+
+@media (max-width: 1000px) {
+  .stats, .three { grid-template-columns: repeat(2, 1fr); }
+  .two { grid-template-columns: 1fr; }
+}
+
+
+/* ==========================================================================
+   6. BUTTONS
+   ========================================================================== */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 18px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: linear-gradient(180deg, #A47D2B 0%, #85641E 100%);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(133,100,30,.28);
+  transition: transform .16s ease, box-shadow .16s ease, filter .16s ease, background .16s ease;
+}
+.btn:hover { transform: translateY(-1px); box-shadow: 0 12px 24px rgba(133,100,30,.36); filter: saturate(1.05); }
+.btn:active { transform: translateY(0); }
+.btn.light {
+  background: transparent;
+  color: var(--brown);
+  border: 1px solid #CDB88A;
+  box-shadow: none;
+}
+.btn.light:hover { background: var(--cream); border-color: var(--gold); box-shadow: none; }
+
+.btn.danger { background: var(--rose); color: var(--paper); box-shadow: 0 7px 16px rgba(154,85,85,.18); }
+
+/* Small row actions (Edit / Disable / Delete): soft cream pills */
+.btn.small,
+.btn.light.small { padding: 8px 16px; font-size: 14px; font-weight: 500; background: #F2E4C3; color: var(--brown); border: 0; box-shadow: none; }
+.btn.small:hover,
+.btn.light.small:hover { background: var(--gold-soft); box-shadow: none; }
+.btn.danger.small { color: #8A4848; }
+
+.public-login { min-width: 96px; background: linear-gradient(135deg, var(--gold), var(--gold-soft)); color: var(--brown); }
+.auth-create { width: 100%; }
+
+
+/* ==========================================================================
+   7. FORMS
+   ========================================================================== */
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.field { display: grid; gap: 7px; min-width: 0; }
+.field.full { grid-column: 1 / -1; }
+.field > span, .field > label { font-weight: 600; font-size: 14px; }
+
+.field input,
+.field select,
+.field textarea,
+.search {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--brown);
+  outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.field input::placeholder,
+.field textarea::placeholder,
+.search::placeholder { color: rgba(90,64,48,.62); }
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus,
+.search:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(212,175,55,.18);
+}
+.field select:disabled { background: var(--cream); opacity: .65; cursor: not-allowed; }
+
+.field-help, .address-help, .booking-hint, .profile-photo-help, .availability-help {
+  font-size: 12px;
+  color: var(--brown-medium);
+}
+.field-help { display: block; margin-top: 6px; }
+
+/* Address block */
+.address-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.address-fields .wide { grid-column: 1 / -1; }
+.address-help { grid-column: 1 / -1; margin-top: -5px; }
+
+@media (max-width: 760px) {
+  .form-grid, .address-fields { grid-template-columns: 1fr; }
+  .address-fields .wide, .address-help { grid-column: auto; }
+}
+
+
+/* ==========================================================================
+   8. TABLES, BADGES, NOTICES
+   ========================================================================== */
+.table-wrap { overflow: auto; }
+.table { width: 100%; min-width: 760px; border-collapse: collapse; }
+.table th, .table td {
+  padding: 14px 12px;
+  text-align: left;
+  vertical-align: middle;
+  border-bottom: 1px solid rgba(231,207,130,.72);
+}
+.table th {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--brown-medium);
+  background: rgba(246,232,200,.55);
+}
+.table th:first-child { border-top-left-radius: var(--r-sm); }
+.table th:last-child { border-top-right-radius: var(--r-sm); }
+.table tbody tr { transition: background .15s ease; }
+.table tbody tr:hover { background: rgba(246,232,200,.45); }
+
+.badge {
+  display: inline-block;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: #F4E5BD;
+  color: var(--brown);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+.badge.approved, .badge.completed, .badge.active { background: var(--sage-bg); color: #4E5A2E; border-color: #CBD3A3; }
+.badge.rejected, .badge.cancelled { background: var(--rose-bg); color: #8A4848; border-color: #E6C1B9; }
+.badge.inactive { background: var(--cream); color: var(--brown-medium); }
+.badge.subtle { opacity: .75; }
+
+.notice {
+  margin-bottom: 18px;
+  padding: 13px 16px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-sm);
+  background: var(--cream);
+  color: var(--brown);
+}
+.notice.error { background: #F5E3E0; color: #7F4545; border-color: #E4BBB5; }
+
+
+/* ==========================================================================
+   9. PUBLIC PAGES
+   ========================================================================== */
+.login-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 25px;
+  background:
+    radial-gradient(circle at top right, rgba(212,175,55,.24), transparent 34%),
+    radial-gradient(circle at bottom left, rgba(231,207,130,.28), transparent 32%),
+    var(--ivory);
+}
+.auth-card { width: min(460px, 100%); padding: 36px; border-radius: var(--r-lg); }
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 24px 0 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--gold-soft); }
+.auth-note { margin: 14px 10px 0; text-align: center; font-size: 12px; }
+
+.public-header {
+  position: absolute;
+  z-index: 10;
+  top: 0; left: 0; right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24px 7vw;
+  background: linear-gradient(to bottom, rgba(255,249,237,.92), rgba(255,249,237,.3), transparent);
+}
+.public-header .brand { padding: 0; color: var(--brown); }
+
+.hero {
+  min-height: 100vh;
+  display: grid;
+  align-content: center;
+  padding: 30px 7vw;
+  background:
+    radial-gradient(circle at 80% 20%, rgba(212,175,55,.26) 0, transparent 30%),
+    radial-gradient(circle at 10% 90%, rgba(231,207,130,.20) 0, transparent 28%),
+    var(--ivory);
+}
+.landing-hero { padding-top: 120px; }
+.hero-inner { max-width: 1050px; }
+.hero h1 { max-width: 850px; font-size: clamp(48px, 7vw, 88px); line-height: .98; letter-spacing: -.02em; }
+.hero p { max-width: 640px; font-size: 18px; color: var(--brown-medium); }
+.hero-actions { display: flex; gap: 12px; margin-top: 28px; }
+.preview { display: grid; grid-template-columns: 2fr 1fr; gap: 20px; margin-top: 56px; }
+.preview .card { min-height: 170px; }
+
+@media (max-width: 760px) {
+  .public-header { padding: 18px 22px; }
+  .public-brand { font-size: 16px; }
+  .public-brand .brand-mark { width: 34px; height: 34px; }
+  .hero { padding: 28px 22px; }
+  .landing-hero { padding-top: 105px; }
+  .hero h1 { font-size: 48px; }
+  .preview { grid-template-columns: 1fr; }
+}
+
+
+/* ==========================================================================
+   10. PARISHIONER DASHBOARD AND APPOINTMENTS
+   ========================================================================== */
+.dashboard-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
+.dashboard-panels > .card { min-width: 0; }
+.parish-dashboard-panels { margin-top: 20px; }
+.dashboard-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.dashboard-panel-heading h2 { margin: 0; }
+
+/* Card header inside the "Upcoming appointments" card (title + action button).
+   Do NOT use the .topbar class here: that is the full-width page banner. */
+.dashboard-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.dashboard-section-head h2 { margin: 0; }
+
+.dashboard-task,
+.dashboard-schedule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--gold-soft);
+  color: var(--brown);
+}
+.dashboard-task strong { white-space: nowrap; }
+.dashboard-task:hover, .dashboard-stat-link:hover { background: var(--cream); color: var(--brown); }
+.dashboard-schedule-row .muted { margin-top: 3px; font-size: 12px; }
+.dashboard-stat-link { color: inherit; transition: background .15s; }
+.dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.dashboard-next-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 19px; font-weight: 700; }
+
+@media (max-width: 900px) { .dashboard-panels { grid-template-columns: 1fr; } }
+@media (max-width: 600px) {
+  .dashboard-panel-heading { align-items: flex-start; }
+  .dashboard-panel-heading h2 { font-size: 19px; }
+  .dashboard-task { font-size: 13px; }
+}
+
+/* ---- Mobile: stat grid, upcoming list, appointments cards ---- */
+@media (max-width: 760px) {
+  .parish-dashboard-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .parish-dashboard-stats .card { min-height: 104px; padding: 16px; box-shadow: 0 8px 22px rgba(59,42,31,.05); }
+  .parish-dashboard-stats .stat strong { margin-top: 5px; font-size: 27px; }
+
+  .dashboard-section-head { align-items: center; margin-bottom: 10px !important; }
+  .dashboard-section-head h2 { margin: 0; font-size: 25px; }
+  .dashboard-section-head .btn { white-space: nowrap; }
+
+  .dashboard-upcoming { padding: 18px; }
+  .dashboard-upcoming-wrap { overflow: visible; }
+  .dashboard-upcoming-table { display: block; min-width: 0; }
+  .dashboard-upcoming-table thead { display: none; }
+  .dashboard-upcoming-table tbody { display: grid; gap: 10px; }
+  .dashboard-upcoming-table tr {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 12px;
+    padding: 14px;
+    border: 1px solid var(--gold-soft);
+    border-radius: var(--r-md);
+    background: var(--paper);
+  }
+  .dashboard-upcoming-table td { display: block; padding: 0; border: 0; }
+  .dashboard-upcoming-table .dash-appt-main { grid-column: 1 / 2; padding-right: 4px; }
+  .dashboard-upcoming-table .dash-appt-main b { font-size: 16px; }
+  .dashboard-upcoming-table .dash-appt-main small { display: block; margin-top: 2px; color: var(--muted); overflow-wrap: anywhere; }
+  .dashboard-upcoming-table .dash-appt-status { grid-column: 2; grid-row: 1; align-self: start; }
+  .dashboard-upcoming-table .dash-appt-date,
+  .dashboard-upcoming-table .dash-appt-time { grid-column: 1 / -1; font-size: 13px; color: var(--muted); }
+  .dashboard-upcoming-table .dash-appt-date { margin-top: 5px; }
+  .dashboard-upcoming-table .dash-appt-date::before { content: "Schedule: "; font-weight: 600; color: var(--ink); }
+  .dashboard-upcoming-table .dash-appt-time::before { content: "Time: "; font-weight: 600; color: var(--ink); }
+
+  .appointments-page-card { padding: 16px; overflow: visible; }
+  .appointments-page-card > .actions { justify-content: stretch !important; }
+  .appointments-page-card > .actions .btn { width: 100%; }
+  .appointments-page-card .live-filter-bar { margin-bottom: 14px; padding: 12px; }
+  .appointments-page-card .live-filter-meta { padding: 2px 2px 0; }
+  .appointments-table { display: block; min-width: 0; }
+  .appointments-table thead { display: none; }
+  .appointments-table tbody { display: grid; gap: 12px; }
+  .appointments-table tr[data-live-item] {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 5px 12px;
+    padding: 15px;
+    border: 1px solid var(--gold-soft);
+    border-radius: 15px;
+    background: var(--paper);
+  }
+  .appointments-table td { display: block; min-width: 0; padding: 0; border: 0; }
+  .appointments-table .appt-service { grid-column: 1; grid-row: 1; font: 700 19px var(--font-display); }
+  .appointments-table .appt-status { grid-column: 2; grid-row: 1; align-self: start; }
+  .appointments-table .appt-reference { grid-column: 1 / -1; grid-row: 2; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .appointments-table .appt-reference b { font-weight: 600; }
+  .appointments-table .appt-schedule { grid-column: 1 / -1; grid-row: 3; font-size: 13px; }
+  .appointments-table .appt-schedule::before {
+    content: "Schedule";
+    display: block;
+    margin-top: 5px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .appointments-table .appt-resource { grid-column: 1 / -1; grid-row: 4; font-size: 13px; }
+  .appointments-table .appt-resource::before { content: "Resource: "; color: var(--muted); }
+  .appointments-table .appt-action { grid-column: 1 / -1; grid-row: 5; margin-top: 5px; }
+  .appointments-table .appt-action .actions { display: grid; grid-template-columns: 1fr; gap: 7px; }
+  .appointments-table .appt-action .btn,
+  .appointments-table .appt-action form,
+  .appointments-table .appt-action form .btn { width: 100%; }
+  .appointments-table tr.live-empty { display: block; padding: 20px; text-align: center; border: 1px dashed var(--gold-soft); border-radius: var(--r-md); }
+  .appointments-table tr.live-empty td { display: block; }
+}
+@media (max-width: 420px) {
+  .dashboard-section-head { align-items: flex-start; flex-direction: column; }
+  .dashboard-section-head .btn { width: 100%; }
+}
+
+
+/* ==========================================================================
+   11. SERVICES CATALOGUE AND BOOKING CARDS
+   ========================================================================== */
+.service-card { display: grid; gap: 12px; }
+.service-icon {
+  height: 120px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(212,175,55,.30);
+  border-radius: 16px;
+  background: linear-gradient(135deg, var(--cream) 0%, var(--gold-soft) 100%);
+  color: var(--brown);
+  font: 36px var(--font-display);
+}
+
+.service-card.booking-card {
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.service-card.booking-card:hover { transform: translateY(-3px); border-color: var(--gold); box-shadow: var(--shadow-hover); }
+.service-card.booking-card.is-open { border-color: var(--gold); box-shadow: 0 16px 38px rgba(212,175,55,.18); }
+.booking-card:focus-within { border-color: var(--gold); }
+.service-card .card-click-area { display: block; cursor: pointer; }
+.service-card .booking-panel {
+  display: none;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--gold-soft);
+  cursor: default;
+}
+.service-card.is-open .booking-panel { display: block; }
+.service-card .booking-panel .form-grid { grid-template-columns: 1fr 1fr; }
+.service-card .booking-panel .field.full { grid-column: 1 / -1; }
+.service-card .booking-hint { margin-top: 10px; }
+
+@media (max-width: 800px) { .service-card .booking-panel .form-grid { grid-template-columns: 1fr; } }
+
+
+/* ==========================================================================
+   12. MODALS
+   ========================================================================== */
+/* ---- Booking modal ---- */
+.booking-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.booking-modal.is-open { display: flex; }
+.booking-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(59,42,31,.58);
+  backdrop-filter: blur(4px);
+  animation: modalFade .18s ease;
+}
+.booking-modal-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(720px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 32px;
+  background: var(--paper);
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-modal);
+  animation: modalRise .2s ease;
+}
+.booking-modal-dialog h2 { margin: 5px 42px 6px 0; font-size: 30px; }
+.booking-modal-dialog > p { margin: 0 0 22px; }
+.booking-modal .form-grid { grid-template-columns: 1fr 1fr; }
+.booking-modal .field.full { grid-column: 1 / -1; }
+.modal-actions { display: flex !important; flex-direction: row; gap: 10px; }
+.modal-actions .btn:first-child { flex: 1; }
+
+/* Shared close button */
+.booking-modal-close,
+.service-modal-close,
+.qr-lightbox-close {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--gold-soft);
+  border-radius: 50%;
+  background: var(--cream);
+  color: var(--brown);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .15s ease;
+}
+.booking-modal-close:hover, .service-modal-close:hover, .qr-lightbox-close:hover { background: var(--gold-soft); }
+.booking-modal-close { position: absolute; top: 18px; right: 18px; }
+
+/* ---- Submission / success / error overlays ---- */
+.submission-success-overlay,
+.booking-success-overlay,
+.booking-error-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(59,42,31,.60);
+}
+.submission-success-overlay { z-index: 3000; backdrop-filter: blur(4px); animation: submissionFadeIn .22s ease both; }
+.booking-success-overlay { z-index: 15000; }
+.booking-error-overlay { z-index: 12000; }
+
+.submission-success-card {
+  width: min(520px, 100%);
+  padding: 36px 32px 30px;
+  text-align: center;
+  background: var(--paper);
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-modal);
+  animation: submissionPopIn .35s cubic-bezier(.2,.8,.2,1) both;
+}
+.submission-success-icon { display: grid; place-items: center; width: 76px; height: 76px; margin: 0 auto 18px; border-radius: 50%; background: var(--cream); }
+.submission-success-icon span {
+  display: grid; place-items: center;
+  width: 50px; height: 50px;
+  border-radius: 50%;
+  background: var(--gold);
+  color: var(--brown);
+  font-size: 28px; font-weight: 800;
+  animation: submissionCheck .45s .12s ease both;
+}
+.submission-success-card h2 { margin: 7px 0 10px; font-size: 30px; line-height: 1.15; }
+.submission-success-card > p { max-width: 430px; margin: 0 auto 16px; color: var(--muted); line-height: 1.6; }
+.submission-success-card .submission-success-note { margin-bottom: 20px; font-size: 13px; }
+.submission-success-btn { min-width: 210px; }
+.submission-reference {
+  display: grid; gap: 3px;
+  max-width: 360px;
+  margin: 18px auto;
+  padding: 13px 16px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-md);
+  background: var(--cream);
+}
+.submission-reference span { font-size: 12px; color: var(--muted); }
+.submission-reference strong { font-size: 17px; letter-spacing: .03em; }
+
+.booking-success-dialog {
+  width: min(100%, 480px);
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  padding: 32px 30px;
+  text-align: center;
+  background: var(--paper);
+  border-radius: 24px;
+  box-shadow: var(--shadow-modal);
+  color: var(--brown);
+}
+.booking-success-icon { display: grid; place-items: center; width: 62px; height: 62px; margin: 0 auto 15px; border-radius: 50%; background: var(--cream); color: var(--gold-deep); font-size: 34px; font-weight: 700; }
+.booking-success-eyebrow { margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+.booking-success-dialog h2 { margin: 0 0 13px; font-size: clamp(23px, 5vw, 30px); line-height: 1.18; }
+.booking-success-dialog p { margin: 0 0 18px; color: var(--muted); line-height: 1.6; }
+.booking-success-dialog .btn { width: min(100%, 230px); }
+.booking-success-reference { display: grid; gap: 6px; margin-bottom: 17px; padding: 14px; border-radius: var(--r-md); background: var(--cream); overflow-wrap: anywhere; }
+.booking-success-reference small { font-size: 12px; color: var(--muted); }
+.booking-success-reference strong { letter-spacing: .05em; }
+
+.booking-error-dialog {
+  width: min(100%, 510px);
+  max-height: 85vh;
+  overflow: auto;
+  padding: 30px;
+  background: var(--paper);
+  border-radius: 22px;
+  box-shadow: var(--shadow-modal);
+  color: var(--brown);
+}
+.booking-error-dialog h2 { margin: 12px 0; font-size: 1.6rem; }
+.booking-error-dialog p { margin: 0 0 14px; color: var(--muted); }
+.booking-error-dialog ul { margin: 0 0 24px; padding-left: 22px; line-height: 1.6; }
+.booking-error-dialog li { margin-bottom: 7px; overflow-wrap: anywhere; }
+.booking-error-dialog .btn { width: 100%; }
+.booking-error-icon { display: grid; place-items: center; width: 45px; height: 45px; border-radius: 50%; background: var(--rose-bg); color: #913e35; font-size: 24px; font-weight: 700; }
+
+@keyframes modalFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modalRise { from { opacity: 0; transform: translateY(12px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes submissionFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes submissionPopIn { from { opacity: 0; transform: translateY(18px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes submissionCheck { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+@media (max-width: 700px) {
+  .booking-modal { padding: 12px; align-items: flex-end; }
+  .booking-modal-dialog { max-height: 90vh; padding: 24px 18px; border-radius: 22px 22px 14px 14px; }
+  .booking-modal .form-grid { grid-template-columns: 1fr; }
+  .booking-modal .field.full { grid-column: auto; }
+  .modal-actions { flex-direction: column !important; }
+  .modal-actions .btn { width: 100%; }
+}
+@media (max-width: 600px) {
+  .submission-success-card { padding: 28px 20px 24px; border-radius: 20px; }
+  .submission-success-card h2 { font-size: 25px; }
+  .submission-success-icon { width: 66px; height: 66px; }
+  .submission-success-btn { width: 100%; }
+}
+@media (max-width: 520px) {
+  .booking-success-dialog { padding: 26px 20px; }
+  .booking-error-dialog { padding: 22px; }
+}
+
+
+/* ==========================================================================
+   13. TIME-SLOT PICKER
+   ========================================================================== */
+.slot-help {
+  padding: 10px 12px;
+  border: 1px solid rgba(231,207,130,.7);
+  border-radius: var(--r-sm);
+  background: var(--cream);
+  color: var(--muted);
+  font-size: 13px;
+}
+.availability-field > span { display: block; margin-bottom: 8px; }
+.availability-help { margin: 0 0 12px; font-size: 13px; }
+.availability-help.availability-error { color: #A23B36; font-weight: 600; }
+
+.time-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.time-slot {
+  min-height: 62px;
+  padding: 9px 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  color: var(--brown);
+  transition: .18s ease;
+}
+.time-slot strong { font-size: 14px; }
+.time-slot small { font-size: 10px; color: var(--muted); }
+.time-slot.is-available { cursor: pointer; }
+.time-slot.is-available:hover { border-color: var(--gold); transform: translateY(-1px); box-shadow: 0 6px 16px rgba(212,175,55,.18); }
+.time-slot.is-selected {
+  background: linear-gradient(135deg, var(--gold), var(--gold-soft));
+  border-color: var(--gold);
+  color: var(--brown);
+  box-shadow: 0 7px 18px rgba(212,175,55,.24);
+}
+.time-slot.is-selected small { color: var(--brown-medium); }
+.time-slot.is-booked { background: #F2EBDD; border-color: #E6D9C6; color: #9A8D80; cursor: not-allowed; opacity: .75; }
+.time-slot.is-booked small { color: #A14D48; font-weight: 600; }
+
+.slot-legend { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.slot-legend span { display: flex; align-items: center; gap: 6px; }
+.slot-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+.slot-dot.available { background: var(--gold); }
+.slot-dot.booked { background: #B8A995; }
+
+.slots-loading { grid-column: 1 / -1; padding: 18px; text-align: center; border: 1px dashed var(--gold-soft); border-radius: var(--r-md); background: var(--ivory); color: var(--muted); }
+
+@media (max-width: 700px) { .time-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 430px) { .time-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+
+/* ==========================================================================
+   14. PAYMENTS AND QR CODES
+   ========================================================================== */
+.payment-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.payment-options label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  align-items: start;
+  padding: 14px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+.payment-options label:hover { border-color: var(--gold); background: var(--ivory); }
+.payment-options label input { grid-row: 1 / 3; margin-top: 4px; }
+.payment-options label b, .payment-options label small { grid-column: 2; }
+.payment-options label small { color: var(--muted); }
+.payment-options label.is-disabled { opacity: .55; cursor: not-allowed; }
+
+.gcash-panel { padding: 16px; border: 1px solid var(--gold-soft); border-radius: 16px; background: var(--ivory); }
+.gcash-box { display: grid; grid-template-columns: 180px 1fr; gap: 20px; align-items: center; margin-bottom: 15px; }
+.gcash-box img, .payment-qr, .appointment-qr {
+  background: var(--paper);
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-md);
+  padding: 8px;
+}
+.gcash-box img, .payment-qr { width: 180px; max-width: 100%; aspect-ratio: 1; object-fit: contain; }
+.gcash-number { font-size: 22px; font-weight: 700; letter-spacing: .04em; }
+.payment-placeholder { display: grid; place-items: center; width: 180px; height: 180px; text-align: center; border-radius: var(--r-md); background: var(--cream); color: var(--muted); }
+
+.gcash-qr-trigger { padding: 0; border: 0; background: transparent; text-align: center; color: var(--muted); cursor: zoom-in; }
+.gcash-qr-trigger img { display: block; transition: transform .18s ease, box-shadow .18s ease; }
+.gcash-qr-trigger:hover img, .gcash-qr-trigger:focus-visible img { transform: scale(1.025); box-shadow: 0 10px 28px rgba(212,175,55,.22); }
+.gcash-qr-trigger span { display: block; margin-top: 7px; font-size: 12px; }
+
+.gcash-number-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.gcash-number-row .gcash-number { margin: 0; }
+.gcash-number-row.centered { justify-content: center; margin: 10px 0 14px; }
+.copy-number-btn {
+  padding: 8px 13px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-sm);
+  background: var(--cream);
+  color: var(--brown);
+  font: 600 13px/1 var(--font-body);
+  cursor: pointer;
+  transition: .18s ease;
+}
+.copy-number-btn:hover { background: var(--gold-soft); }
+.copy-number-btn.is-copied { background: var(--sage-bg); border-color: #CBD3A3; color: #4E5A2E; }
+
+.qr-lightbox { position: fixed; inset: 0; z-index: 1200; display: none; place-items: center; padding: 24px; }
+.qr-lightbox.is-open { display: grid; }
+.qr-lightbox-backdrop { position: absolute; inset: 0; background: rgba(59,42,31,.72); backdrop-filter: blur(5px); }
+.qr-lightbox-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(620px, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+  padding: 30px;
+  text-align: center;
+  background: var(--paper);
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-modal);
+}
+.qr-lightbox-close { position: absolute; top: 16px; right: 18px; width: 42px; height: 42px; font-size: 28px; }
+.gcash-qr-full { display: block; width: min(430px, 80vw); height: auto; max-height: 60vh; margin: 18px auto; padding: 10px; object-fit: contain; background: var(--paper); border: 1px solid var(--gold-soft); border-radius: 18px; }
+
+.appointment-qr-card { margin-top: 22px; padding: 22px; text-align: center; border: 1px solid var(--gold-soft); border-radius: 18px; background: var(--paper); }
+.appointment-qr { width: 220px; max-width: 100%; height: auto; }
+.qr-reference { margin: 12px 0 18px; font: 700 20px/1.2 var(--font-mono); letter-spacing: .08em; }
+
+@media (max-width: 700px) {
+  .payment-options { grid-template-columns: 1fr; }
+  .gcash-box { grid-template-columns: 1fr; text-align: center; }
+  .gcash-box img, .gcash-qr-trigger { margin: auto; }
+  .gcash-number-row { justify-content: center; }
+  .qr-lightbox { padding: 12px; }
+  .qr-lightbox-dialog { padding: 26px 16px 20px; border-radius: 20px; }
+}
+
+
+/* ==========================================================================
+   15. BOOKING WIZARDS (wedding, baptism, blessing, mass, funeral)
+   ========================================================================== */
+/* ---- Wizard frame ---- */
+.booking-modal-dialog.wedding-mode {
+  width: min(900px, 100%);
+  max-height: calc(100dvh - 48px);
+  padding-bottom: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.booking-modal-dialog.wedding-mode #bookingForm { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+
+/* Visibility: hidden steps must never leak into the modal */
+#bookingModal [hidden],
+.booking-modal [data-blessing-step][hidden],
+.booking-modal #blessingProgress[hidden],
+.booking-modal #blessingWizardActions[hidden],
+.booking-modal #blessingVenueFields[hidden],
+#bookingModal #weddingProgress[hidden],
+#bookingModal #baptismProgress[hidden],
+.booking-modal-dialog.wedding-mode .wedding-progress[hidden],
+.booking-modal-dialog.wedding-mode .wedding-step[hidden],
+.booking-modal-dialog.wedding-mode .baptism-step[hidden],
+.booking-modal-dialog.wedding-mode .standard-actions[hidden],
+.booking-modal-dialog.wedding-mode .standard-booking-fields[hidden],
+.booking-modal-dialog.wedding-mode .payment-and-notes[hidden],
+.booking-modal-dialog.wedding-mode .wedding-wizard-actions[hidden],
+.booking-modal-dialog.wedding-mode #weddingBack[hidden],
+.booking-modal-dialog.wedding-mode #weddingNext[hidden],
+.booking-modal-dialog.wedding-mode #weddingSubmit[hidden],
+.booking-modal-dialog.wedding-mode #baptismBack[hidden],
+.booking-modal-dialog.wedding-mode #baptismNext[hidden],
+.booking-modal-dialog.wedding-mode #baptismSubmit[hidden],
+#groupWeddingSchedulePicker[hidden],
+.standard-booking-fields[hidden] { display: none !important; }
+
+.wedding-step { margin: 0; }
+.standard-booking-fields,
+.payment-and-notes { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.wedding-only-label { display: none; }
+.booking-modal-dialog:has(.wedding-progress:not([hidden])) .wedding-only-label { display: inline; }
+.wizard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.booking-modal-dialog.wedding-mode .wizard-grid { align-items: start; }
+.booking-modal-dialog.wedding-mode .wedding-step .field { margin: 0; }
+
+.step-heading { margin-bottom: 18px; }
+.step-heading > span { font-size: 12px; font-weight: 600; letter-spacing: .04em; color: var(--gold-deep); }
+.step-heading h3 { margin: 4px 0; font-size: 24px; }
+.step-heading p { margin: 0; color: var(--muted); }
+
+/* ---- Progress (sticky, one visible at a time) ---- */
+.wedding-progress {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 20px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--gold-soft);
+}
+.booking-modal-dialog.wedding-mode .wedding-progress {
+  position: sticky;
+  top: -1px;
+  z-index: 8;
+  grid-column: 1 / -1;
+  flex-direction: row !important;
+  justify-content: space-between;
+  margin: 0 0 18px;
+  padding: 12px 4px 14px;
+  background: var(--paper);
+}
+.wedding-progress > i { flex: 1 1 30px; min-width: 18px; height: 1px; background: var(--gold-soft); }
+.wedding-step-dot,
+.booking-modal-dialog.wedding-mode .wedding-progress .wedding-step-dot {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--muted);
+  cursor: default;
+}
+.wedding-step-dot b {
+  display: grid; place-items: center;
+  width: 30px; height: 30px; flex: 0 0 30px;
+  border: 1px solid var(--gold-soft);
+  border-radius: 50%;
+  background: var(--cream);
+  color: var(--muted);
+  font-size: 12px;
+}
+.wedding-step-dot.is-active { color: var(--ink); font-weight: 700; }
+.wedding-step-dot.is-active b { background: var(--gold); border-color: var(--gold); color: var(--brown); }
+
+/* ---- Sticky footer actions ---- */
+.wedding-wizard-actions { display: flex !important; justify-content: flex-end; gap: 10px; }
+.booking-modal-dialog.wedding-mode .wedding-wizard-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: 72px;
+  margin: 10px -32px 0;
+  padding: 14px 32px 18px;
+  background: linear-gradient(to bottom, rgba(255,254,250,.94), var(--paper) 28%);
+  border-top: 1px solid var(--gold-soft);
+  box-shadow: 0 -10px 24px rgba(59,42,31,.05);
+}
+.booking-modal-dialog.wedding-mode .wedding-wizard-actions .wedding-cancel { margin-right: auto; }
+.booking-modal-dialog.wedding-mode .wedding-wizard-actions .btn { min-width: 120px; }
+.booking-modal-dialog.wedding-mode .wedding-wizard-actions #weddingNext,
+.booking-modal-dialog.wedding-mode .wedding-wizard-actions #weddingSubmit { min-width: 170px; }
+
+/* ---- Shared wizard cards ---- */
+.couple-columns,
+#bookingModal .baptism-info-columns,
+#bookingModal .baptism-parent-columns,
+#bookingModal .parent-name-columns,
+.blessing-info-grid,
+.mass-names-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+#bookingModal .baptism-info-columns { align-items: stretch; }
+.blessing-info-grid, .mass-names-layout { align-items: stretch; }
+
+.couple-person-card,
+#bookingModal .person-name-card,
+#bookingModal .baptism-detail-card,
+.mass-information-card,
+.additional-godparents,
+.requirements-list > label,
+.civil-choice {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--gold-soft);
+  border-radius: 16px;
+  background: var(--paper);
+}
+.couple-person-card { display: grid; gap: 14px; }
+
+.couple-person-heading,
+#bookingModal .baptism-card-heading,
+.mass-card-heading {
+  display: flex; align-items: center; gap: 12px;
+  padding-bottom: 14px; margin-bottom: 14px;
+  border-bottom: 1px solid var(--gold-soft);
+}
+.couple-person-heading h4, .couple-contact-heading h4,
+#bookingModal .baptism-card-heading h4, #bookingModal .person-name-card h4 { margin: 0; font-size: 18px; }
+.mass-card-heading h4 { margin: 0 0 4px; font-size: 20px; }
+.couple-person-heading p, .couple-contact-heading p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+#bookingModal .baptism-card-heading small, .mass-card-heading small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+
+.couple-number,
+#bookingModal .baptism-card-icon,
+.mass-card-icon {
+  display: grid; place-items: center; flex: none;
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  background: var(--gold);
+  color: var(--brown);
+  font-weight: 700;
+}
+.mass-card-icon { width: 40px; height: 40px; }
+.couple-contact-block { margin-top: 18px; padding-top: 17px; border-top: 1px solid var(--gold-soft); }
+.couple-contact-heading { margin-bottom: 12px; }
+
+/* ---- Name fields ---- */
+#bookingModal .registration-name-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#bookingModal .registration-name-grid .name-last { grid-column: 1 / -1; }
+#bookingModal .registration-name-grid .field { margin: 0; }
+#bookingModal .registration-name-grid small { font-weight: 400; color: var(--muted); }
+#bookingModal .person-name-block > span { display: block; margin-bottom: 8px; }
+
+/* ---- Baptism ---- */
+.baptism-type-options { margin-bottom: 16px; }
+#bookingModal .baptism-section-one { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+#bookingModal .baptism-section-one > .full { grid-column: 1 / -1; }
+#bookingModal .baptism-child-name-grid,
+#bookingModal .baptism-parent-name-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+#bookingModal .baptism-child-name-grid .field,
+#bookingModal .baptism-parent-name-grid .field { min-width: 0; }
+#bookingModal .baptism-parent-name-grid .baptism-name-last { grid-column: 1 / -1; }
+#bookingModal .baptism-name-stack,
+#bookingModal .baptism-birth-stack { display: grid; grid-template-columns: 1fr; gap: 12px; }
+#bookingModal .baptism-name-stack .field,
+#bookingModal .baptism-birth-stack .field,
+#bookingModal .baptism-birth-stack .field.full { grid-column: auto; margin: 0; }
+#bookingModal .baptism-birth-stack .address-help { margin: 0; }
+#bookingModal .baptism-parent-columns .person-name-card > h4 { display: none; }
+
+.additional-godparents { margin-top: 18px; padding: 16px; }
+.additional-godparents-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+.additional-godparents-head > div { display: grid; gap: 2px; }
+.additional-godparents-head small { color: var(--muted); }
+#godparentList { display: grid; gap: 9px; }
+.godparent-row { display: grid; grid-template-columns: 1fr auto; gap: 9px; align-items: center; }
+.godparent-row input { width: 100%; }
+
+/* ---- Blessing ---- */
+.blessing-info-grid .baptism-detail-card { min-width: 0; }
+.blessing-info-grid .field { min-width: 0; margin-top: 12px; }
+.blessing-info-grid .field input, .blessing-info-grid .field select { width: 100%; min-width: 0; }
+
+/* ---- Mass intention ---- */
+.mass-information-card { padding: 20px; }
+.mass-requestor-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.mass-requestor-fields .full { grid-column: 1 / -1; }
+.mass-offered-names { display: grid; gap: 12px; }
+.mass-name-entry { display: flex; align-items: end; gap: 8px; min-width: 0; }
+.mass-name-entry .field { flex: 1; min-width: 0; }
+.mass-remove-name { flex: none; margin-bottom: 0; }
+.mass-add-name { width: 100%; margin-top: 14px; }
+.mass-name-help { margin: 10px 0 0; font-size: 12px; }
+
+/* Show full Mass name and liturgical schedule on each choice */
+.booking-modal-dialog:has(.mass-step:not([hidden])) .time-slot { min-height: 68px; padding: 12px 10px; white-space: normal; line-height: 1.45; overflow-wrap: anywhere; }
+.booking-modal-dialog:has(.mass-step:not([hidden])) #timeSlots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* ---- Funeral: stop the DOB age hint from stretching Last Name ---- */
+#bookingModal .funeral-info-columns .baptism-child-name-grid { align-items: start; grid-auto-rows: max-content; }
+#bookingModal .funeral-info-columns .baptism-child-name-grid > .field { align-self: start; align-content: start; min-width: 0; grid-template-rows: auto 48px auto; }
+#bookingModal .funeral-info-columns .baptism-child-name-grid > .field > input { height: 48px; min-height: 48px; min-width: 0; }
+#bookingModal .funeral-info-columns .baptism-child-name-grid > .field:not(:has(#funeralDeceasedAge)) { grid-template-rows: auto 48px; }
+#bookingModal .funeral-info-columns #funeralDeceasedAge { display: block; min-height: 18px; font-size: 12px; line-height: 18px; }
+
+/* ---- Group wedding (Kasalang Bayan) ---- */
+.group-wedding-session-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin: 14px 0; }
+.group-wedding-session {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 7px;
+  min-height: 112px;
+  padding: 17px;
+  text-align: left;
+  background: var(--paper);
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-md);
+  color: var(--brown);
+  cursor: pointer;
+}
+.group-wedding-session strong { font-size: 1.05rem; }
+.group-wedding-session span { font-weight: 600; }
+.group-wedding-session small { color: var(--muted); line-height: 1.5; }
+.group-wedding-session:hover,
+.group-wedding-session:focus-visible,
+.group-wedding-session.selected { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(212,175,55,.16); outline: none; }
+.group-wedding-session.selected { background: var(--cream); }
+
+/* ---- Requirements checklist inside wizard ---- */
+.requirements-list { display: grid; gap: 10px; }
+.requirements-list > label,
+.civil-choice { display: grid; grid-template-columns: 1fr minmax(220px, 42%); gap: 16px; align-items: center; padding: 13px 14px; }
+.requirements-list label span { display: grid; gap: 2px; }
+.requirements-list small { color: var(--muted); }
+.requirements-list input[type=file] { max-width: 100%; }
+.civil-choice { grid-template-columns: 1fr 1fr; }
+.civil-choice > b, .civil-choice > input[type=file] { grid-column: 1 / -1; }
+.requirements-list .file-count { display: block; margin-top: 5px; font-size: 12px; color: var(--muted); }
+.requirements-list .file-count.has-files { color: var(--ink); font-weight: 700; }
+.requirements-list .selected-document-list { width: 100%; margin-top: 8px; }
+.requirements-list .selected-document-items { display: grid; gap: 6px; margin-top: 7px; }
+.requirements-list .selected-document-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-sm);
+  background: var(--cream);
+}
+.requirements-list .selected-document-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.requirements-list .remove-document { flex: 0 0 auto; padding: 6px 10px; border: 0; border-radius: 8px; background: var(--paper); color: #7A3434; font-size: 12px; cursor: pointer; }
+.requirements-list .remove-document:hover { background: #F8EEEE; }
+
+.wedding-warning { margin-top: 14px; }
+.wedding-fee-summary { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 4px; padding: 16px; border: 1px solid var(--gold-soft); border-radius: var(--r-md); background: var(--cream); }
+.wedding-upload-meter { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--gold-soft); border-radius: var(--r-md); background: var(--paper); }
+.wedding-upload-meter > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.wedding-upload-meter small { display: block; margin-top: 7px; color: var(--muted); }
+.upload-meter-track { height: 7px; margin-top: 9px; overflow: hidden; border-radius: 999px; background: var(--cream); }
+.upload-meter-track i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--gold); transition: width .2s ease; }
+.wedding-upload-meter.is-over { border-color: #B65A5A; background: #FFF7F7; }
+.wedding-upload-meter.is-over #weddingUploadSize { color: #8D2F2F; font-weight: 700; }
+.wedding-upload-meter.is-over .upload-meter-track i { background: #8D2F2F; }
+
+/* ---- Wizard responsive ---- */
+@media (max-width: 780px) {
+  .mass-names-layout { grid-template-columns: 1fr; }
+  .mass-information-card { padding: 15px; }
+}
+@media (max-width: 760px) {
+  .couple-columns,
+  #bookingModal .baptism-info-columns,
+  #bookingModal .baptism-parent-columns,
+  #bookingModal .parent-name-columns,
+  #bookingModal .baptism-section-one,
+  .blessing-info-grid { grid-template-columns: 1fr !important; gap: 14px !important; }
+  #bookingModal .baptism-detail-card { padding: 15px !important; }
+  #bookingModal .baptism-child-name-grid,
+  #bookingModal .baptism-parent-name-grid { grid-template-columns: 1fr; }
+  #bookingModal .baptism-parent-name-grid .baptism-name-last { grid-column: auto; }
+  #bookingModal .funeral-info-columns .baptism-child-name-grid > .field { grid-template-rows: auto 48px auto; }
+}
+@media (max-width: 700px) {
+  .booking-modal-dialog.wedding-mode { max-height: 94dvh; }
+  .booking-modal-dialog.wedding-mode #bookingForm { grid-template-columns: 1fr; }
+  .booking-modal-dialog.wedding-mode .wedding-progress { top: -1px; gap: 4px; padding: 10px 0 12px; }
+  .booking-modal-dialog.wedding-mode .wedding-progress > i { min-width: 8px; }
+  .wedding-step-dot span,
+  .booking-modal-dialog.wedding-mode .wedding-progress .wedding-step-dot span { display: none !important; }
+
+  .wizard-grid, .standard-booking-fields, .payment-and-notes { grid-template-columns: 1fr; }
+  .requirements-list > label, .civil-choice { grid-template-columns: 1fr; }
+  .civil-choice > b, .civil-choice > input[type=file] { grid-column: auto; }
+  .requirements-list .selected-document-item { align-items: flex-start; }
+  .requirements-list .remove-document { padding: 5px 8px; }
+
+  .booking-modal-dialog.wedding-mode .wedding-wizard-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    min-height: auto;
+    margin: 10px -18px 0;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  }
+  .booking-modal-dialog.wedding-mode .wedding-wizard-actions .wedding-cancel { display: none; }
+  .booking-modal-dialog.wedding-mode .wedding-wizard-actions .btn { width: 100%; min-width: 0 !important; }
+  .booking-modal-dialog.wedding-mode #weddingBack:not([hidden]),
+  .booking-modal-dialog.wedding-mode #baptismBack:not([hidden]) { grid-column: 1; }
+  .booking-modal-dialog.wedding-mode #weddingNext:not([hidden]),
+  .booking-modal-dialog.wedding-mode #weddingSubmit:not([hidden]),
+  .booking-modal-dialog.wedding-mode #baptismNext:not([hidden]),
+  .booking-modal-dialog.wedding-mode #baptismSubmit:not([hidden]) { grid-column: 2; }
+  .booking-modal-dialog.wedding-mode #weddingBack[hidden] + #weddingNext,
+  .booking-modal-dialog.wedding-mode #baptismBack[hidden] + #baptismNext { grid-column: 1 / -1; }
+
+  .additional-godparents-head { align-items: flex-start; flex-direction: column; }
+  .godparent-row { grid-template-columns: 1fr; }
+  .godparent-row .btn { width: 100%; }
+  .booking-modal-dialog:has(.mass-step:not([hidden])) #timeSlots { grid-template-columns: 1fr; }
+}
+@media (max-width: 440px) {
+  .mass-requestor-fields { grid-template-columns: 1fr; }
+  .mass-name-entry { flex-wrap: wrap; }
+  .mass-remove-name { margin-left: auto; }
+  #bookingModal .registration-name-grid { grid-template-columns: 1fr; }
+  #bookingModal .registration-name-grid .name-last { grid-column: auto; }
+}
+
+
+/* ==========================================================================
+   16. WEDDING REQUIREMENTS AND DOCUMENT REVIEW
+   ========================================================================== */
+.wedding-requirements-panel { max-width: 1100px; }
+.wedding-requirements-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.wedding-requirement-item { min-width: 0; padding: 18px; border: 1px solid var(--gold-soft); border-radius: var(--r-md); }
+.wedding-requirement-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.wedding-file-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.wedding-upload-form, .wedding-review-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.wedding-upload-form input[type=file] { flex: 1 1 220px; max-width: 100%; }
+.wedding-upload-form small { flex-basis: 100%; }
+.wedding-review-form input, .wedding-review-form select { flex: 1 1 150px; min-width: 0; max-width: 100%; }
+
+.wr-section-title { margin-bottom: 18px; }
+.wr-section-title p { margin: 7px 0 0; }
+.wr-summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0 10px; }
+.wr-summary p { margin: 5px 0 0; font-size: 13px; }
+.wr-count { padding: 8px 14px; border-radius: 30px; background: var(--cream); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.wr-progress { height: 8px; margin-bottom: 20px; overflow: hidden; border-radius: 30px; background: var(--cream); }
+.wr-progress span { display: block; height: 100%; border-radius: 30px; background: var(--gold); }
+
+.wr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.wr-admin-section .wr-grid { margin-bottom: 18px; }
+.wr-card { display: flex; flex-direction: column; gap: 13px; min-width: 0; padding: 18px; border: 1px solid var(--gold-soft); border-radius: 15px; background: var(--paper); }
+.wr-card .wedding-requirement-head { align-items: flex-start; }
+.wr-card .wedding-requirement-head b { font-size: 14px; line-height: 1.5; }
+.wr-card .wedding-file-links { margin: 0; }
+.wr-status { flex-shrink: 0; padding: 6px 11px; border-radius: 25px; background: var(--cream); color: var(--muted); font-size: 12px; font-weight: 600; }
+.wr-verified { background: var(--sage-bg); color: #4E5A2E; }
+.wr-submitted { background: var(--gold-mist); color: var(--brown-medium); }
+.wr-needs_resubmission { background: #FFF0DB; color: #8B510F; }
+.wr-missing { background: var(--cream); color: var(--brown-medium); }
+.wr-feedback { padding: 12px; border-radius: var(--r-sm); background: var(--ivory); font-size: 13px; overflow-wrap: anywhere; }
+.wr-feedback p { margin: 6px 0 0; white-space: pre-wrap; }
+.wr-help, .wr-hint { margin: 0; font-size: 13px; }
+
+.wr-upload, .wr-review-form { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--gold-soft); display: flex; flex-direction: column; gap: 12px; }
+.wr-upload label, .wr-review-form label { font-size: 13px; font-weight: 600; }
+.wr-upload input[type=file] { width: 100%; min-width: 0; max-width: 100%; font-size: 12px; }
+.wr-review-form label { display: flex; flex-direction: column; gap: 7px; }
+.wr-review-form select, .wr-review-form textarea {
+  display: block; width: 100%; min-width: 0;
+  padding: 11px;
+  border: 1px solid var(--gold-soft);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--brown);
+  font-size: 13px;
+}
+.wr-review-form select:focus, .wr-review-form textarea:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(212,175,55,.16); outline: none; }
+.wr-review-form textarea { resize: vertical; }
+.wr-upload button, .wr-review-form button { align-self: flex-end; }
+
+@media (max-width: 800px) {
+  .wr-grid, .wedding-requirements-list { grid-template-columns: 1fr; }
+  .wr-card, .wedding-requirement-item { padding: 15px; }
+  .wr-summary { align-items: flex-start; }
+  .wr-card .wedding-requirement-head { flex-wrap: wrap; }
+}
+
+
+/* ==========================================================================
+   17. CALENDAR AND TIMELINE
+   ========================================================================== */
+/* The card is a size container: every size below scales with its width,
+   so the 7-column grid always fits inside the card (no sideways overflow). */
+.calendar-card { container-type: inline-size; min-width: 0 !important; max-width: 100%; overflow: hidden; }
+
+.calendar-legend {
+  display: flex; flex-wrap: wrap; gap: 4px 16px;
+  margin: 0 0 14px;
+  font-size: clamp(10px, 2.1cqw, 13px);
+  color: var(--muted);
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  gap: clamp(3px, 1cqw, 10px);
+  width: 100%;
+}
+.calendar-grid > .muted {
+  min-width: 0;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: clamp(10px, 2cqw, 14px);
+  color: var(--brown);
+}
+
+.day {
+  container-type: inline-size;
+  min-width: 0 !important;
+  min-height: clamp(76px, 14cqw, 120px);
+  padding: clamp(4px, 1.3cqw, 10px);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(2px, .6cqw, 5px);
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--gold-soft);
+  border-radius: clamp(7px, 1.4cqw, 12px);
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.day:hover { border-color: var(--gold); background: var(--ivory); }
+.day > * { min-width: 0; max-width: 100%; }
+.day strong { font-size: clamp(9px, 14cqw, 13px); line-height: 1.2; }
+
+.event-dot {
+  margin-top: 0;
+  padding: .28em .5em;
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  background: var(--cream);
+  color: var(--brown);
+  font-size: 11px;
+}
+
+/* Desktop / tablet: text sizes follow each day cell's own width */
+@media (min-width: 761px) {
+  .event-dot {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-size: clamp(7.5px, 12cqw, 12px);
+    line-height: 1.25;
+  }
+  /* "+N more" links and count badges (class names vary per page) */
+  .day small,
+  .day [class*="more"] { font-size: clamp(8px, 11.5cqw, 11px); line-height: 1.2; }
+  .day [class*="count"],
+  .day [class*="badge"]:not(.today-badge) {
+    min-width: clamp(14px, 20cqw, 22px);
+    height: clamp(14px, 20cqw, 22px);
+    font-size: clamp(8px, 11cqw, 11px);
+    background: var(--brown);
+    color: var(--ivory);
+  }
+}
+
+.timeline { display: grid; gap: 0; }
+.timeline-item { position: relative; padding: 0 0 22px 24px; border-left: 2px solid var(--gold-soft); }
+.timeline-item::before { content: ""; position: absolute; left: -7px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 4px rgba(212,175,55,.16); }
+
+@media (max-width: 760px) {
+  .calendar-card { padding: 12px 8px; }
+  .calendar-legend { margin: 0 4px 10px; font-size: 11px; }
+  .calendar-grid { gap: 3px; }
+  .calendar-grid > .muted { overflow: hidden; font-size: 10px; }
+  .day { position: relative; min-height: 58px; padding: 4px 3px; overflow: hidden; border-radius: 8px; }
+  .day strong { font-size: 11px; }
+  .today-badge { display: none !important; }
+  .event-dot { width: 100%; margin-top: 3px; padding: 3px; overflow: hidden; border-radius: 5px; font-size: 0; white-space: nowrap; }
+  .event-dot::before { content: "•"; font-size: 16px; line-height: 8px; }
+  .timeline-item { padding-bottom: 18px; padding-left: 20px; }
+
+  .main > .actions[style*="margin-bottom"] { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
+  .main > .actions[style*="margin-bottom"] .btn { padding: 9px 6px; font-size: 13px; white-space: nowrap; }
+}
+
+
+/* ==========================================================================
+   18. ANNOUNCEMENTS
+   ========================================================================== */
+.parish-news-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; margin-top: 18px; }
+.parish-news-card { display: flex; flex-direction: column; gap: 0; min-width: 0; padding: 26px; }
+.parish-news-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); }
+.parish-news-tag { display: inline-flex; align-items: center; padding: 7px 12px; border: 1px solid var(--gold-soft); border-radius: 999px; background: var(--cream); color: var(--brown); font-size: 12px; font-weight: 700; }
+.parish-news-card h2 { margin: 19px 0 12px; overflow-wrap: anywhere; font-size: clamp(22px, 2vw, 29px); line-height: 1.2; }
+.parish-news-preview { margin: 0 0 24px; color: var(--muted); line-height: 1.75; overflow-wrap: anywhere; }
+.parish-news-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: auto; padding-top: 18px; border-top: 1px solid var(--gold-soft); }
+.parish-news-publisher { font-size: 12px; color: var(--muted); }
+.parish-news-view { white-space: nowrap; }
+
+.parish-news-details { max-width: 940px; }
+.parish-news-back { display: inline-flex; margin-bottom: 18px; }
+.parish-news-article { padding: clamp(22px, 4vw, 44px); }
+.parish-news-article h2 { margin: 24px 0 12px; overflow-wrap: anywhere; font-size: clamp(28px, 3.2vw, 43px); line-height: 1.18; }
+.parish-news-author { padding-bottom: 25px; border-bottom: 1px solid var(--gold-soft); font-size: 13px; color: var(--muted); }
+.parish-news-content { margin-top: 26px; line-height: 1.9; white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 850px) {
+  .parish-news-grid { grid-template-columns: 1fr; }
+  .parish-news-card { padding: 20px; }
+}
+@media (max-width: 480px) {
+  .parish-news-footer { align-items: stretch; flex-direction: column; }
+  .parish-news-view { text-align: center; }
+  .parish-news-meta { align-items: flex-start; }
+  .parish-news-article { padding: 20px; }
+}
+
+
+/* ==========================================================================
+   19. NOTIFICATIONS
+   ========================================================================== */
+.notification-stat { display: flex; flex-direction: column; color: inherit; cursor: pointer; transition: border-color .2s, transform .2s; }
+.notification-stat:hover { border-color: var(--gold); transform: translateY(-2px); }
+.notification-stat-link { margin-top: 8px; font-size: 12px; color: var(--gold-deep); }
+
+.notifications-panel { max-width: 960px; }
+.notifications-heading, .notification-item-top, .notification-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.notifications-heading { margin-bottom: 18px; }
+.notifications-heading h2 { margin: 0; }
+.notifications-list { display: grid; gap: 12px; }
+.notification-item { padding: 18px; border: 1px solid var(--gold-soft); border-radius: var(--r-md); background: var(--paper); }
+.notification-item.unread { border-color: var(--gold); background: var(--ivory); }
+.notification-item-top > div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.notification-indicator { width: 8px; height: 8px; border-radius: 50%; background: #C4C0B8; }
+.notification-item.unread .notification-indicator { background: var(--gold); }
+.notification-item p { margin: 12px 0; line-height: 1.6; overflow-wrap: anywhere; }
+.notification-actions { justify-content: flex-start; }
+.notification-actions form { margin: 0; }
+
+@media (max-width: 600px) {
+  .notification-item { padding: 14px; }
+  .notifications-heading, .notification-item-top { align-items: flex-start; }
+}
+
+
+/* ==========================================================================
+   20. PROFILE AND PASSWORD FIELDS
+   ========================================================================== */
+.profile-photo-editor { display: flex; align-items: center; gap: 18px; padding: 14px; border: 1px solid var(--gold-soft); border-radius: var(--r-md); background: var(--paper); }
+.profile-photo-editor input[type=file] { max-width: 100%; }
+.profile-photo-preview { width: 88px; height: 88px; flex: 0 0 88px; object-fit: cover; border: 1px solid var(--gold-soft); border-radius: 50%; }
+.profile-photo-fallback { display: grid; place-items: center; background: var(--brown); color: var(--ivory); font-size: 30px; font-weight: 700; }
+.profile-photo-help { margin-top: 7px; }
+
+.password-eye-wrap { display: block; position: relative; width: 100%; min-width: 0; }
+.password-eye-wrap > input { width: 100%; padding-right: 48px !important; }
+.password-eye-wrap input::-ms-reveal,
+.password-eye-wrap input::-ms-clear { display: none !important; width: 0 !important; height: 0 !important; }
+.password-eye-button { position: absolute; top: 50%; right: 7px; z-index: 1; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 9px; background: transparent; color: var(--brown-medium); cursor: pointer; transform: translateY(-50%); }
+.password-eye-button:hover, .password-eye-button:focus-visible, .password-eye-button.is-visible { background: var(--cream); color: var(--brown); }
+
+@media (max-width: 760px) {
+  .profile-photo-editor { flex-direction: column; align-items: center; padding: 12px; text-align: center; }
+  .profile-photo-preview { width: 82px; height: 82px; flex-basis: 82px; }
+  .profile-photo-editor > div:last-child { width: 100%; }
+  .profile-photo-editor input[type=file] { width: 100%; font-size: 13px; }
+  .address-fields { gap: 12px; }
+}
+
+
+/* ==========================================================================
+   21. LIVE FILTER BARS
+   ========================================================================== */
+.live-filter-bar { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; padding: 14px; border: 1px solid var(--gold-soft); border-radius: 16px; background: var(--cream); }
+.live-filter-bar .field { flex: 1; min-width: 170px; }
+.live-filter-bar .live-search-field { flex: 2; min-width: 240px; }
+.live-filter-meta { padding: 0 3px 10px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.live-empty { padding: 22px; text-align: center; color: var(--muted); }
+[data-live-item][hidden] { display: none !important; }
+.live-filter-bar { background: #F8EFD9; border-color: #EFE2C0; }
+.live-filter-bar .field > span { font-weight: 500; }
+.live-filter-bar [data-live-clear] { background: linear-gradient(180deg, #DDBE6C, #CFA94E); color: var(--brown); font-weight: 600; box-shadow: none; }
+
+@media (max-width: 760px) {
+  .live-filter-bar { align-items: stretch; gap: 9px; padding: 11px; border-radius: var(--r-md); }
+  .live-filter-bar .field, .live-filter-bar .live-search-field { width: 100%; min-width: 100%; }
+  .live-filter-bar .btn { width: 100%; }
+  .live-filter-meta { padding: 0 2px 2px; }
+}
+
+
+/* ==========================================================================
+   22. ADMIN
+   ========================================================================== */
+/* ---- Services management ---- */
+.services-full-card { width: 100%; min-width: 0; }
+.service-editor-card { position: sticky; top: 24px; }
+.services-admin-layout { display: grid; grid-template-columns: minmax(320px, .8fr) minmax(520px, 1.4fr); gap: 20px; align-items: start; }
+.service-editor-head, .service-manager-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.service-manager-head p { margin: -7px 0 14px; }
+.services-full-card .service-manager-head { margin-bottom: 4px; }
+.service-count { padding: 6px 12px; border-radius: 999px; background: var(--cream); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.service-filter { margin-top: 8px; }
+.services-full-card .service-filter { grid-template-columns: minmax(260px, 1fr) minmax(170px, 240px) auto; }
+
+.service-manage-list { display: grid; }
+.service-manage-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 18px; padding: 18px 2px; border-top: 1px solid var(--gold-soft); }
+.service-manage-item:first-child { border-top: 0; }
+.service-manage-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.service-manage-title h3 { margin: 0; font-size: 19px; }
+.service-manage-main p { max-width: 680px; margin: 5px 0 8px; color: var(--muted); }
+.service-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+.service-manage-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; }
+.service-manage-actions form { margin: 0; }
+
+/* Service add/edit modal */
+.service-modal { position: fixed; inset: 0; z-index: 1200; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(59,42,31,.52); backdrop-filter: blur(3px); }
+.service-modal.open { display: flex; }
+.service-modal-dialog { width: min(720px, 100%); max-height: 90vh; overflow: auto; padding: 28px; background: var(--paper); border: 1px solid var(--gold-soft); border-radius: 22px; box-shadow: var(--shadow-modal); }
+.service-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 18px; }
+.service-modal-head h2 { margin: 3px 0 4px; }
+.service-modal-head p { margin: 0; }
+.service-modal-close { flex: 0 0 auto; }
+.service-modal .form-grid { grid-template-columns: 1fr 1fr; }
+.service-modal .field.full, .service-modal .full { grid-column: 1 / -1; }
+.service-modal .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.service-modal .modal-actions .btn:last-child { min-width: 150px; }
+
+@media (max-width: 1100px) {
+  .services-admin-layout { grid-template-columns: 1fr; }
+  .service-editor-card { position: static; }
+}
+@media (max-width: 700px) {
+  .topbar-actions { width: 100%; justify-content: stretch; }
+  .topbar-actions .btn { width: 100%; }
+  .services-full-card .service-filter { grid-template-columns: 1fr; }
+  .service-modal { padding: 0; align-items: flex-end; }
+  .service-modal-dialog { max-height: 92dvh; padding: 22px 16px; border-radius: 22px 22px 0 0; }
+  .service-modal .form-grid { grid-template-columns: 1fr; }
+  .service-modal .field.full, .service-modal .full { grid-column: auto; }
+  .service-modal .modal-actions { flex-direction: column-reverse; }
+  .service-modal .modal-actions .btn { width: 100%; }
+}
+@media (max-width: 680px) {
+  .service-manager-head, .service-editor-head { flex-direction: column; }
+  .service-manage-item { grid-template-columns: 1fr; }
+  .service-manage-actions { justify-content: flex-start; }
+  .service-manage-actions .btn { flex: 1; }
+  .service-count { align-self: flex-start; }
+}
+
+/* ---- Administrator accounts ---- */
+.admin-account-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.admin-create-card, .admin-list-card { min-width: 0; }
+.admin-card-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 18px; }
+.admin-card-heading h2, .admin-list-heading h2 { margin: 3px 0 0; }
+.admin-card-heading > p { max-width: 310px; margin: 0; text-align: right; }
+.admin-name-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.password-rules { display: flex; flex-wrap: wrap; gap: 7px; margin: 4px 0 18px; }
+.password-rules span { padding: 6px 10px; border: 1px solid var(--gold-soft); border-radius: 999px; background: var(--ivory); color: var(--muted); font-size: 12px; }
+.password-rules span::before { content: "✓ "; font-weight: 700; color: var(--gold); }
+.admin-create-actions { display: flex; justify-content: flex-end; }
+.admin-create-actions .btn { min-width: 190px; }
+.admin-list-heading { align-items: center; margin-bottom: 14px; }
+.admin-total { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.admin-filter-bar { grid-template-columns: minmax(0, 1fr) 140px; align-items: end; }
+.admin-filter-bar [data-live-clear] { justify-self: start; }
+.admin-filter-bar .live-filter-meta { align-self: center; }
+
+.admin-account-list { display: grid; gap: 0; }
+.admin-account-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 20px; padding: 18px 2px; border-bottom: 1px solid var(--gold-soft); }
+.admin-account-row:last-child { border-bottom: 0; }
+.admin-account-main { min-width: 0; }
+.admin-account-title { margin-bottom: 5px; }
+.admin-account-title strong { display: block; overflow-wrap: anywhere; }
+.admin-account-contact { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 4px; font-size: 14px; color: var(--muted); }
+.admin-account-contact span { overflow-wrap: anywhere; }
+.admin-account-contact span + span::before { content: "•"; margin-right: 14px; color: var(--gold-soft); }
+.admin-account-controls { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 10px; min-width: 112px; }
+.admin-account-badges { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 30px; }
+.admin-account-action { display: flex; justify-content: flex-end; margin: 0; }
+.admin-account-action .btn { min-width: 100px; }
+
+@media (max-width: 900px) {
+  .admin-account-grid { grid-template-columns: 1fr; }
+  .admin-card-heading > p { max-width: none; }
+}
+@media (max-width: 760px) {
+  .admin-card-heading { display: block; }
+  .admin-card-heading > p { margin-top: 6px; text-align: left; }
+  .admin-name-grid { grid-template-columns: 1fr; }
+  .admin-create-actions .btn { width: 100%; }
+  .admin-filter-bar { grid-template-columns: 1fr; }
+  .admin-filter-bar .btn { width: 100%; }
+  .admin-account-row { grid-template-columns: 1fr; align-items: start; gap: 12px; }
+  .admin-account-controls { width: 100%; min-width: 0; align-items: flex-start; }
+  .admin-account-badges { justify-content: flex-start; }
+  .admin-account-action, .admin-account-action .btn { width: 100%; }
+  .admin-account-contact { display: grid; gap: 3px; }
+  .admin-account-contact span + span::before { content: none; }
+  .password-rules { gap: 5px; }
+  .password-rules span { font-size: 11px; }
+}
+
+/* ---- Group wedding admin ---- */
+.wedding-admin-card { margin-bottom: 22px; }
+.wedding-admin-card .form-grid { align-items: end; }
+.wedding-admin-card .field { min-width: 0; }
+.wedding-admin-card .field input, .wedding-admin-card .wedding-submit { min-height: 48px; }
+.wedding-admin-card .table { min-width: 650px; }
+.wedding-admin-card .table td form { margin: 0; }
+@media (max-width: 760px) { .wedding-admin-card .wedding-submit { width: 100%; } }
+
+/* ---- QR / reference scanner ---- */
+.verify-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 20px; align-items: start; }
+.scanner-card h2, .manual-verify h2 { margin: 4px 0 8px; }
+.manual-verify { align-content: start; }
+.verify-result { margin-top: 0; }
+.scanner-viewport { position: relative; overflow: hidden; aspect-ratio: 16 / 9; min-height: 260px; margin: 16px 0 12px; border: 1px solid var(--gold-soft); border-radius: 18px; background: var(--brown); }
+.scanner-viewport video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.scanner-placeholder { position: absolute; inset: 0; display: grid; place-items: center; background: linear-gradient(135deg, var(--brown), var(--brown-medium)); color: var(--ivory); }
+.scanner-frame { position: absolute; top: 50%; left: 50%; width: min(240px, 62%); aspect-ratio: 1; pointer-events: none; transform: translate(-50%, -50%); }
+.scanner-frame span { position: absolute; width: 42px; height: 42px; border: 0 solid var(--gold); filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
+.scanner-frame span:nth-child(1) { top: 0; left: 0; border-width: 4px 0 0 4px; border-top-left-radius: 10px; }
+.scanner-frame span:nth-child(2) { top: 0; right: 0; border-width: 4px 4px 0 0; border-top-right-radius: 10px; }
+.scanner-frame span:nth-child(3) { bottom: 0; left: 0; border-width: 0 0 4px 4px; border-bottom-left-radius: 10px; }
+.scanner-frame span:nth-child(4) { right: 0; bottom: 0; border-width: 0 4px 4px 0; border-bottom-right-radius: 10px; }
+.scanner-status { margin-bottom: 12px; padding: 10px 12px; border: 1px solid rgba(231,207,130,.7); border-radius: var(--r-sm); background: var(--cream); color: var(--muted); font-size: 13px; }
+.scanner-status.success { background: var(--sage-bg); border-color: #CBD3A3; color: #4E5A2E; }
+.scanner-status.error { background: var(--rose-bg); border-color: #E6C1B9; color: #8A4848; }
+.scanner-help { margin: 12px 0 0; font-size: 12px; }
+
+.scanner-input-card { max-width: 900px; }
+.scanner-input-card #referenceInput { font: 1.05rem var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+.scanner-ready { display: flex; align-items: center; gap: 9px; margin-top: -2px; font-size: .92rem; color: var(--muted); }
+.scanner-ready.active { color: var(--brown); }
+.scanner-ready-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 5px rgba(212,175,55,.16); }
+
+@media (max-width: 900px) { .verify-grid { grid-template-columns: 1fr; } .scanner-viewport { min-height: 220px; } }
+@media (max-width: 520px) { .scanner-viewport { min-height: 190px; } .scanner-frame { width: 58%; } }
+
+
+/* ==========================================================================
+   23. MOBILE SHELL (≤ 760px)
+   Drawer navigation, compact top bar, and form ergonomics.
+   ========================================================================== */
+@media (max-width: 760px) {
+  body { overflow-x: hidden; }
+  .shell { grid-template-columns: 1fr; }
+  .main { --main-pad: 14px; width: 100%; padding: 0 var(--main-pad) 36px; overflow: hidden; }
+  .mobile-toggle,
+  .btn.mobile-toggle { display: inline-flex; }
+
+  /* ---- Drawer ---- */
+  .sidebar {
+    position: fixed;
+    top: 0; bottom: 0;
+    z-index: 100;
+    width: min(82vw, 290px);
+    height: 100dvh;
+    max-height: 100dvh;
+    padding: 22px 16px calc(36px + env(safe-area-inset-bottom, 0px));
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    transform: translateX(-105%);
+    transition: transform .25s ease;
+    box-shadow: var(--shadow);
+  }
+  body.nav-open { overflow: hidden; }
+  body.nav-open .sidebar { z-index: 1200 !important; transform: translateX(0); }
+  body.nav-open::after { content: ""; position: fixed; inset: 0; z-index: 90; background: rgba(59,42,31,.48); backdrop-filter: blur(2px); }
+  .sidebar .brand { padding-bottom: 20px; }
+  .sidebar .nav { padding-bottom: 10px; }
+  .sidebar .nav a { min-height: 46px; }
+  .sidebar .nav a.bottom { display: flex !important; visibility: visible !important; margin: 20px 0 16px; min-height: 48px; }
+  .admin-sidebar .admin-nav { flex: 0 0 auto; }
+  .admin-sidebar .admin-nav a { min-height: 44px; }
+  .admin-sidebar .admin-nav .admin-signout { margin-top: 20px; border-radius: 12px; }
+
+  /* ---- Top bar ---- */
+  .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; margin-bottom: 20px; padding-top: 16px; padding-bottom: 70px; }
+  .topbar > div:first-child,
+  .topbar .parishioner-title-group { display: grid; grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 12px; align-items: center; width: 100%; min-width: 0; }
+  .topbar .mobile-toggle { grid-column: 1; grid-row: 1 / 3; position: relative; z-index: 101; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border-radius: var(--r-sm); font-size: 20px; pointer-events: auto; }
+  .topbar .eyebrow { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar h1 { grid-column: 2; grid-row: 2; min-width: 0; margin: 2px 0 0; font-size: clamp(22px, 6.5vw, 30px); line-height: 1.12; overflow-wrap: break-word; word-break: normal; }
+
+  /* User chip collapses to an avatar */
+  .topbar .user-chip { align-self: center; justify-content: center; width: 42px; height: 42px; min-width: 42px; flex: none; padding: 2px; overflow: hidden; border-radius: 50%; background: var(--paper); color: var(--brown); border-color: var(--gold-soft); backdrop-filter: none; }
+  .topbar .user-chip > span:last-child:not(.user-avatar) { display: none; }
+  .topbar .user-avatar { width: 36px; height: 36px; min-width: 36px; flex-basis: 36px; }
+  .user-avatar[hidden] { display: none !important; }
+  .parishioner-topbar { position: relative; z-index: 110; grid-template-columns: minmax(0, 1fr) 42px; overflow: visible; }
+  .parishioner-topbar .parishioner-display-name { display: none !important; }
+
+  /* Admin pages keep a readable name pill and stack the header */
+  body.admin-dashboard-mobile .topbar,
+  body.admin-administrators-mobile .topbar,
+  body:has(.topbar [data-nav-toggle]) .topbar { display: flex; flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 22px; min-width: 0; }
+  body.admin-dashboard-mobile .topbar > div:nth-child(2) { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-width: 0; }
+  body.admin-dashboard-mobile .topbar > div:nth-child(2) > .btn { width: auto; max-width: 100%; padding: 9px 13px; font-size: 13px; }
+  body.admin-dashboard-mobile .topbar .user-chip,
+  body.admin-administrators-mobile .topbar > .user-chip { display: inline-flex; align-self: flex-start; flex: 0 1 auto; width: auto; height: auto; max-width: 100%; padding: 6px 12px; border-radius: 999px; font-size: 12px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+  body.admin-dashboard-mobile .topbar .user-chip > span:last-child,
+  body.admin-administrators-mobile .topbar > .user-chip > span:last-child { display: inline; }
+
+  /* ---- Cards, grids, forms ---- */
+  .card { padding: 17px; border-radius: 17px; box-shadow: 0 8px 24px rgba(59,42,31,.06); }
+  h2 { font-size: 22px; line-height: 1.15; }
+  .grid { gap: 12px; }
+  .stats, .three, .two, .form-grid { grid-template-columns: 1fr; }
+  .field.full { grid-column: auto; }
+  .field input, .field select, .field textarea, .search { min-height: 48px; font-size: 16px; }
+  .btn { min-height: 44px; }
+  .actions { gap: 8px; }
+  .actions.mobile-stack { display: grid; grid-template-columns: 1fr; }
+  .notice { padding: 11px 13px; }
+
+  /* Service catalogue */
+  #serviceGrid { grid-template-columns: 1fr; }
+  .service-card { gap: 9px; padding: 15px; }
+  .service-icon { height: 88px; border-radius: 13px; font-size: 28px; }
+  .service-card h2 { margin-bottom: 4px; }
+  .booking-modal { padding: 0; align-items: flex-end; }
+  .booking-modal-dialog { width: 100%; max-height: 92dvh; padding: 22px 16px 18px; border-radius: 22px 22px 0 0; }
+  .booking-modal-dialog h2 { margin-right: 42px; font-size: 26px; }
+  .booking-modal-close { top: 14px; right: 14px; }
+  .time-slots { gap: 7px; }
+  .time-slot { min-height: 54px; padding: 7px 4px; }
+  .gcash-payment-box { padding: 14px !important; }
+  .gcash-payment-layout { grid-template-columns: 1fr !important; text-align: center; }
+  .gcash-qr-trigger, .gcash-number-row { margin-inline: auto; justify-content: center; }
+  .modal-actions { position: sticky; bottom: -18px; z-index: 2; padding: 10px 0 0; background: var(--paper); }
+
+  /* Appointment detail */
+  .appointment-qr-card { padding: 15px !important; }
+  .appointment-qr { width: min(220px, 76vw) !important; height: auto !important; }
+  .qr-reference { font-size: 15px !important; overflow-wrap: anywhere; }
+  .main .grid.two > .card .grid.two { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .main .grid.two > .card .grid.two p { margin-top: 4px; overflow-wrap: anywhere; }
+  .main .grid.two > .card > .actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .main .grid.two > .card > .actions .btn,
+  .main .grid.two > .card form .btn { width: 100%; }
+
+  /* Announcements */
+  [data-live-scope] > .grid.two { grid-template-columns: 1fr; }
+  [data-live-scope] > .grid.two article.card { padding: 17px; }
+  [data-live-scope] > .grid.two article.card p { overflow-wrap: anywhere; }
+
+  /* ---- Admin: calendar, resources, services ---- */
+  .calendar-actions { display: grid !important; grid-template-columns: minmax(0, 1fr) !important; gap: 10px !important; }
+  .calendar-actions .calendar-nav { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px !important; width: 100% !important; }
+  .calendar-actions .calendar-nav .btn { display: flex !important; flex-direction: column; gap: 1px; width: 100% !important; min-width: 0 !important; min-height: 52px !important; padding: 8px 3px !important; font-size: 12px !important; line-height: 1.25 !important; white-space: nowrap !important; }
+  .calendar-actions .calendar-add { width: 100% !important; min-height: 44px !important; margin: 0 !important; font-size: 14px !important; }
+
+  .admin-resources-mobile > .live-filter-bar { display: grid !important; grid-template-columns: minmax(0, 1fr) auto !important; align-items: end !important; gap: 8px !important; padding: 12px !important; }
+  .admin-resources-mobile > .live-filter-bar .live-search-field { grid-column: 1 / -1 !important; width: 100% !important; min-width: 0 !important; }
+  .admin-resources-mobile > .live-filter-bar [data-live-clear] { grid-column: 1 !important; width: auto !important; min-height: 40px !important; padding: 9px 16px !important; }
+  .admin-resources-mobile > .live-filter-bar .live-filter-meta { grid-column: 2 !important; align-self: center !important; padding: 0 !important; }
+  .admin-resources-mobile .grid.three { gap: 12px !important; }
+  .admin-resources-mobile article.card { padding: 17px !important; }
+  .admin-resources-mobile article.card h2 { margin: 4px 0 7px !important; font-size: 23px !important; }
+  .admin-resources-mobile article.card p { margin: 8px 0 !important; }
+  .admin-resources-mobile .resource-card-actions { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 7px !important; margin-top: 14px !important; }
+  .admin-resources-mobile .resource-card-actions form { min-width: 0 !important; margin: 0 !important; }
+  .admin-resources-mobile .resource-card-actions .btn { width: 100% !important; min-width: 0 !important; min-height: 40px !important; padding: 9px 4px !important; font-size: 12px !important; }
+
+  .services-full-card { padding: 16px !important; }
+  .services-full-card .service-manager-head { gap: 7px !important; }
+  .services-full-card .service-manager-head h2 { margin-bottom: 7px !important; font-size: 24px !important; }
+  .services-full-card .service-manager-head p { margin: 0 0 5px !important; font-size: 13px !important; line-height: 1.45 !important; }
+  .services-full-card .service-filter { display: grid !important; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; gap: 9px !important; margin: 10px 0 8px !important; padding: 12px !important; }
+  .services-full-card .service-filter .live-search-field { grid-column: 1 / -1 !important; width: 100% !important; min-width: 0 !important; }
+  .services-full-card .service-filter .field:not(.live-search-field) { grid-column: 1 !important; width: 100% !important; min-width: 0 !important; }
+  .services-full-card .service-filter [data-live-clear] { grid-column: 2 !important; align-self: end !important; width: 100% !important; min-width: 0 !important; min-height: 45px !important; padding: 10px !important; }
+  .services-full-card .service-filter .field { gap: 4px !important; font-size: 13px !important; }
+  .services-full-card .service-filter input,
+  .services-full-card .service-filter select { min-width: 0 !important; min-height: 45px !important; padding: 10px !important; }
+  .services-full-card .service-manage-item { gap: 12px !important; padding: 15px 0 !important; }
+  .services-full-card .service-manage-main p { font-size: 13px !important; line-height: 1.45 !important; }
+  .services-full-card .service-manage-actions { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 7px !important; }
+  .services-full-card .service-manage-actions form { min-width: 0 !important; }
+  .services-full-card .service-manage-actions .btn { width: 100% !important; min-width: 0 !important; min-height: 40px !important; padding: 8px 3px !important; font-size: 12px !important; }
+}
+@media (max-width: 430px) {
+  .main { --main-pad: 12px; }
+  .topbar h1 { font-size: 25px; }
+  .card { padding: 15px; }
+  .main .grid.two > .card .grid.two { grid-template-columns: 1fr; }
+  .parish-dashboard-stats { grid-template-columns: 1fr 1fr; }
+}
+
+
+/* ==========================================================================
+   24. MOTION AND POLISH
+   One orchestrated page-load sequence, then motion only in response to
+   what the person does (hover, open, select, confirm).
+   ========================================================================== */
+:root { --ease: cubic-bezier(.22, .8, .24, 1); }
+html { scroll-behavior: smooth; }
+
+@keyframes riseIn   { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes slideIn  { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes dropIn   { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+@keyframes growBar  { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes slotPop  { 0% { transform: scale(.94); } 55% { transform: scale(1.04); } 100% { transform: scale(1); } }
+@keyframes shimmer  { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes pingGold { 0% { box-shadow: 0 0 0 0 rgba(212,175,55,.55); } 80%, 100% { box-shadow: 0 0 0 9px rgba(212,175,55,0); } }
+
+/* ---- Page load: top bar, then cards in a staggered rise ---- */
+.topbar { animation: riseIn .5s var(--ease) backwards; }
+
+.grid > *,
+.dashboard-panels > *,
+.parish-news-grid > *,
+.main > .card {
+  animation: riseIn .6s var(--ease) backwards;
+  animation-delay: calc(var(--i, 0) * 70ms + 90ms);
+}
+.grid > :nth-child(1), .dashboard-panels > :nth-child(1), .parish-news-grid > :nth-child(1) { --i: 0; }
+.grid > :nth-child(2), .dashboard-panels > :nth-child(2), .parish-news-grid > :nth-child(2) { --i: 1; }
+.grid > :nth-child(3), .parish-news-grid > :nth-child(3) { --i: 2; }
+.grid > :nth-child(4), .parish-news-grid > :nth-child(4) { --i: 3; }
+.grid > :nth-child(5), .parish-news-grid > :nth-child(5) { --i: 4; }
+.grid > :nth-child(6), .parish-news-grid > :nth-child(6) { --i: 5; }
+.grid > :nth-child(7) { --i: 6; }
+.grid > :nth-child(n+8) { --i: 7; }
+
+/* Sidebar items slide in once */
+.nav a { animation: slideIn .45s var(--ease) backwards; animation-delay: calc(var(--n, 0) * 35ms + 120ms); }
+.nav a:nth-child(1) { --n: 0; }  .nav a:nth-child(2) { --n: 1; }  .nav a:nth-child(3) { --n: 2; }
+.nav a:nth-child(4) { --n: 3; }  .nav a:nth-child(5) { --n: 4; }  .nav a:nth-child(6) { --n: 5; }
+.nav a:nth-child(7) { --n: 6; }  .nav a:nth-child(8) { --n: 7; }  .nav a:nth-child(9) { --n: 8; }
+.nav a:nth-child(10) { --n: 9; } .nav a:nth-child(11) { --n: 10; } .nav a:nth-child(12) { --n: 11; }
+.nav a:nth-child(n+13) { --n: 12; }
+
+/* Landing hero: headline, copy, buttons, preview in sequence */
+.hero-inner > * { animation: riseIn .75s var(--ease) backwards; }
+.hero-inner > :nth-child(1) { animation-delay: .10s; }
+.hero-inner > :nth-child(2) { animation-delay: .22s; }
+.hero-inner > :nth-child(3) { animation-delay: .34s; }
+.hero-inner > :nth-child(4) { animation-delay: .46s; }
+.hero-inner > :nth-child(n+5) { animation-delay: .58s; }
+.public-header { animation: dropIn .6s var(--ease) backwards; }
+
+/* ---- Sidebar ---- */
+.nav a::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 50%;
+  width: 3px; height: 0;
+  border-radius: 3px;
+  background: var(--gold);
+  transform: translateY(-50%);
+  transition: height .22s var(--ease);
+}
+.nav a:hover::before { height: 56%; }
+.nav a.active::before { height: 0; }
+.brand-mark { transition: transform .35s var(--ease), box-shadow .35s ease; }
+.brand:hover .brand-mark { transform: rotate(18deg) scale(1.06); box-shadow: 0 0 0 4px rgba(231,207,130,.3), 0 10px 22px rgba(212,175,55,.38); }
+
+/* ---- Buttons: lift plus a soft light sweep ---- */
+.btn { position: relative; overflow: hidden; isolation: isolate; }
+.btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(110deg, transparent 32%, rgba(255,255,255,.5) 50%, transparent 68%);
+  transform: translateX(-130%);
+  transition: transform .7s var(--ease);
+  pointer-events: none;
+}
+.btn:hover::after { transform: translateX(130%); }
+.btn:active { transform: translateY(1px) scale(.985); transition-duration: .08s; }
+
+/* ---- Cards and rows respond to the pointer ---- */
+.stat,
+.parish-news-card,
+.wr-card,
+.notification-item,
+.service-icon { transition: transform .25s var(--ease), box-shadow .25s ease, border-color .2s ease, background .2s ease; }
+.stat:hover,
+.parish-news-card:hover,
+.wr-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-hover); }
+.notification-item:hover { transform: translateX(3px); }
+
+.stat::before { transform-origin: top; animation: growBar .7s var(--ease) .35s backwards; }
+.stat:hover::before { top: 12px; bottom: 12px; }
+.stat::before { transition: top .25s var(--ease), bottom .25s var(--ease); }
+
+.service-card.booking-card .service-icon { transition: transform .35s var(--ease), box-shadow .35s ease; }
+.service-card.booking-card:hover .service-icon { transform: scale(1.03); box-shadow: inset 0 0 0 1px rgba(212,175,55,.5), 0 10px 22px rgba(212,175,55,.2); }
+
+.dashboard-task { border-radius: var(--r-sm); transition: background .18s ease, padding .22s var(--ease); }
+.dashboard-task:hover { padding-inline: 10px; }
+.user-chip { transition: box-shadow .2s ease, transform .2s var(--ease); }
+.user-chip:hover { transform: translateY(-1px); box-shadow: 0 10px 22px rgba(59,42,31,.1); }
+
+.field input, .field select, .field textarea, .search { transition: border-color .18s ease, box-shadow .18s ease, background .18s ease; }
+.field input:hover, .field select:hover, .field textarea:hover, .search:hover { border-color: #D9BE5E; }
+
+.day { transition: border-color .15s, background .15s, transform .2s var(--ease), box-shadow .2s ease; }
+.day:hover { transform: translateY(-2px); box-shadow: 0 8px 18px rgba(212,175,55,.18); }
+.event-dot { transition: transform .15s var(--ease), filter .15s ease; }
+.event-dot:hover { transform: translateX(2px); filter: brightness(.97); }
+
+.payment-options label, .group-wedding-session { transition: border-color .18s ease, background .18s ease, box-shadow .2s ease, transform .2s var(--ease); }
+.payment-options label:hover, .group-wedding-session:hover { transform: translateY(-1px); }
+.table tbody tr:hover td { transition: background .15s ease; }
+
+/* ---- Feedback: selection, loading, status ---- */
+.time-slot.is-selected { animation: slotPop .3s var(--ease); }
+.slots-loading {
+  background: linear-gradient(100deg, var(--ivory) 30%, var(--cream) 50%, var(--ivory) 70%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+.notice { animation: dropIn .4s var(--ease) backwards; }
+.notification-item.unread .notification-indicator { animation: pingGold 2.2s ease-out infinite; }
+.scanner-ready.active .scanner-ready-dot { animation: pingGold 1.8s ease-out infinite; }
+.wr-progress span { transition: width .6s var(--ease); }
+.copy-number-btn.is-copied { animation: slotPop .3s var(--ease); }
+
+/* ---- Modals and overlays: fade the backdrop, rise the dialog ---- */
+.service-modal.open { animation: modalFade .2s ease; }
+.service-modal.open .service-modal-dialog { animation: modalRise .28s var(--ease); }
+.qr-lightbox.is-open .qr-lightbox-backdrop { animation: modalFade .2s ease; }
+.qr-lightbox.is-open .qr-lightbox-dialog { animation: modalRise .28s var(--ease); }
+.booking-modal.is-open .booking-modal-dialog { animation: modalRise .3s var(--ease); }
+.booking-success-overlay, .booking-error-overlay { animation: modalFade .2s ease; }
+.booking-success-dialog, .booking-error-dialog { animation: modalRise .3s var(--ease); }
+.booking-modal-close, .service-modal-close, .qr-lightbox-close { transition: background .15s ease, transform .25s var(--ease); }
+.booking-modal-close:hover, .service-modal-close:hover, .qr-lightbox-close:hover { transform: rotate(90deg); }
+
+/* Wizard steps ease in when revealed */
+.booking-modal-dialog.wedding-mode .wedding-step:not([hidden]),
+.booking-modal-dialog.wedding-mode .baptism-step:not([hidden]),
+.booking-modal [data-blessing-step]:not([hidden]) { animation: riseIn .35s var(--ease); }
+.wedding-step-dot b { transition: background .25s ease, color .25s ease, border-color .25s ease, transform .25s var(--ease); }
+.wedding-step-dot.is-active b { transform: scale(1.1); }
+
+/* Mobile drawer */
+@media (max-width: 760px) {
+  .sidebar { transition: transform .35s var(--ease); }
+  body.nav-open::after { animation: modalFade .25s ease; }
+}
+
+
+/* ==========================================================================
+   25. ACCESSIBILITY AND REDUCED MOTION
+   ========================================================================== */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid rgba(212,175,55,.5);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+
+/* ==========================================================================
+   26. PARISH THEME LAYER (mockup look)
+   Overrides the tokens above; everything below wins by source order.
+   ========================================================================== */
+
+:root {
+  /* Tokens: override the base file */
+  --ivory:        #FBF5E8;
+  --paper:        #FFFDF8;
+  --cream:        #F4E7C6;
+  --gold:         #B88A3A;
+  --gold-deep:    #8F6A24;
+  --gold-soft:    #E4D3A2;
+  --gold-mist:    #F3E9C3;
+  --brown:        #2E1F14;
+  --brown-2:      #3A281A;
+  --brown-medium: #5C4632;
+  --sage:         #2F7A4B;
+  --sage-bg:      #E6F1E4;
+  --rose:         #A4473F;
+  --rose-bg:      #FBE9E6;
+
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+  --font-body:    "EB Garamond", Georgia, "Times New Roman", serif;
+
+  /* Optional: set to url("../img/altar-hero.jpg") once you add the photo */
+  --hero-image: url("../img/altar-hero.jpg");
+
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r: 22px;
+  --shadow: 0 1px 2px rgba(46,31,20,.04), 0 12px 30px rgba(46,31,20,.07);
+}
+
+body { font-size: 17px; line-height: 1.55; }
+h1, h2, h3, h4, .serif { font-weight: 600; }
+h2 { font-size: 26px; }
+
+
+/* ---- Sidebar ---------------------------------------------------------- */
+.sidebar { background: linear-gradient(180deg, #FCF7EA 0%, #F6ECD6 100%); }
+
+.brand { font-size: 22px; align-items: center; }
+.brand small,
+.brand .brand-sub {
+  display: block;
+  font: 600 9.5px/1.3 var(--font-body);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--brown-medium);
+}
+
+.nav a { font-size: 17px; border-radius: 14px; }
+.nav a:hover { background: rgba(228,211,162,.4); transform: none; }
+.nav a.active {
+  background: linear-gradient(135deg, #A97C2E 0%, #C69C4E 100%);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(143,106,36,.28);
+}
+.nav a.active::after { content: "›"; margin-left: auto; font-size: 22px; line-height: 1; }
+
+.admin-sidebar .admin-nav-heading {
+  border-top: 1px solid rgba(184,138,58,.22);
+  font-size: 11.5px;
+  letter-spacing: .18em;
+  color: var(--gold-deep);
+}
+
+/* Scripture footer in the sidebar (add <div class="sidebar-verse"> in markup) */
+.sidebar-verse {
+  margin-top: auto;
+  padding: 22px 12px 4px;
+  text-align: center;
+  font-style: italic;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--brown-medium);
+}
+.sidebar-verse cite {
+  display: block;
+  margin-top: 8px;
+  font-style: normal;
+  font-size: 12.5px;
+}
+.sidebar-verse cite::after {
+  content: "";
+  display: block;
+  width: 70%;
+  height: 1px;
+  margin: 10px auto 0;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+}
+
+
+/* ---- Banner (topbar) -------------------------------------------------- */
+.topbar {
+  background:
+    linear-gradient(100deg, rgba(34,21,10,.88) 0%, rgba(58,38,16,.72) 45%, rgba(90,62,24,.35) 100%),
+    var(--hero-image) center / cover no-repeat,
+    linear-gradient(110deg, #3A2814 0%, #6B4A1E 55%, #A47B2A 100%);
+}
+.topbar::after {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 120' preserveAspectRatio='none'%3E%3Cpath d='M0,70 C360,118 760,108 1120,56 C1260,34 1380,14 1440,4 L1440,120 L0,120 Z' fill='%23E4C77E' fill-opacity='.55'/%3E%3Cpath d='M0,96 C360,126 760,120 1120,80 C1260,62 1380,44 1440,30 L1440,120 L0,120 Z' fill='%23FBF5E8'/%3E%3C/svg%3E") center bottom / 100% 100% no-repeat;
+}
+.topbar h1 { font-size: clamp(36px, 4.6vw, 62px); font-weight: 600; }
+.topbar .eyebrow { font-size: 14px; letter-spacing: .3em; }
+.topbar p, .topbar .muted { font-size: 18px; max-width: 620px; }
+.topbar .user-chip { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.35); }
+
+/* Gold rule with a diamond under the banner copy (add class="topbar-rule") */
+.topbar-rule {
+  display: block;
+  width: min(280px, 60%);
+  height: 1px;
+  margin-top: 18px;
+  background: linear-gradient(90deg, var(--gold-soft), transparent);
+}
+
+
+/* ---- Cards and section headers --------------------------------------- */
+.card { border-color: #EFE3C3; border-radius: 24px; }
+
+/* Icon tile beside a card title (add <span class="card-icon"> in markup) */
+.card-head { display: flex; align-items: center; gap: 18px; }
+.card-head h2 { margin: 0; }
+.card-head p { margin: 2px 0 0; color: var(--brown-medium); }
+.card-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #A97C2E, #C69C4E);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(143,106,36,.25);
+}
+.card-icon.round { border-radius: 50%; }
+.card-head .actions { margin-left: auto; }
+
+
+/* ---- Buttons ---------------------------------------------------------- */
+.btn {
+  background: linear-gradient(180deg, #B98C3D 0%, #96702A 100%);
+  box-shadow: 0 8px 18px rgba(143,106,36,.28);
+  font-weight: 600;
+}
+.btn.light {
+  background: var(--paper);
+  color: var(--brown);
+  border: 1px solid var(--gold-soft);
+}
+.btn.light:hover { background: var(--cream); border-color: var(--gold); }
+
+.btn.small,
+.btn.light.small {
+  background: var(--paper);
+  border: 1px solid #EFE3C3;
+  box-shadow: 0 2px 6px rgba(46,31,20,.05);
+  color: var(--brown);
+}
+.btn.small:hover,
+.btn.light.small:hover { background: var(--cream); }
+.btn.danger.small { background: var(--rose-bg); border-color: #F0CFC9; color: var(--rose); }
+
+
+/* ---- Filter bar ------------------------------------------------------- */
+.live-filter-bar { background: #FAF3E2; border-color: #EFE3C3; border-radius: 18px; padding: 16px; }
+.live-filter-bar .field > span { font-weight: 500; font-size: 15px; }
+.live-filter-bar .field input,
+.live-filter-bar .field select { background: #fff; border-color: #EFE3C3; }
+.live-filter-bar [data-live-clear] {
+  background: linear-gradient(180deg, #B98C3D, #96702A);
+  color: #fff;
+}
+.live-filter-meta { font-size: 14.5px; }
+
+
+/* ---- Schedule rows (Mass Manager) ------------------------------------ */
+.mass-row,
+.service-manage-item {
+  position: relative;
+  padding: 20px 22px 20px 26px;
+  margin-top: 12px;
+  border: 1px solid #EFE3C3;
+  border-radius: 18px;
+  background: var(--paper);
+}
+.mass-row::before,
+.service-manage-item::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 5px;
+  border-radius: 18px 0 0 18px;
+  background: linear-gradient(180deg, var(--gold), var(--gold-soft));
+}
+.service-manage-item:first-child { border-top: 1px solid #EFE3C3; }
+
+.mass-row-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--cream);
+  color: var(--gold-deep);
+  font-size: 28px;
+}
+.mass-row h3 { margin: 0; font-size: 24px; }
+.mass-time { font: 600 20px var(--font-display); }
+
+/* Language / type chips */
+.badge { font-family: var(--font-body); font-size: 14px; font-weight: 600; }
+.badge.chip { background: var(--gold-mist); border-color: #EBD99B; color: var(--brown); }
+
+/* Active / Disabled status pill with a dot */
+.badge.approved, .badge.active { background: var(--sage-bg); color: var(--sage); border-color: #CFE3CB; }
+.badge.active::before,
+.badge.approved::before {
+  content: "";
+  display: inline-block;
+  width: 8px; height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+
+/* ---- Motion: keep the original page-load rise, calm the hover lifts ---- */
+.stat:hover, .parish-news-card:hover, .wr-card:hover { transform: none; box-shadow: var(--shadow-hover); }
+
+
+/* ---- 26b. Shared banner parts (use on every page) ------------------------ */
+/* One photo for all pages: set once in :root --hero-image above.
+   Pages can override per page: <body style="--hero-image:url('../img/other.jpg')"> */
+
+.topbar-title-group { display: flex; align-items: center; gap: 22px; min-width: 0; }
+.topbar-emblem { flex: none; width: 76px; height: 96px; color: var(--gold-soft); opacity: .95; filter: drop-shadow(0 2px 8px rgba(0,0,0,.35)); }
+.topbar-emblem img, .topbar-emblem svg { display: block; width: 100%; height: 100%; object-fit: contain; }
+
+/* Gold rule with a centered diamond */
+.topbar-rule {
+  position: relative;
+  display: block;
+  width: min(300px, 70%);
+  height: 1px;
+  margin-top: 20px;
+  background: linear-gradient(90deg, transparent, var(--gold-soft) 18%, var(--gold-soft) 82%, transparent);
+}
+.topbar-rule::after {
+  content: "";
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 8px; height: 8px;
+  background: var(--gold-soft);
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: -18px 0 0 -2px var(--gold-soft), 18px 0 0 -2px var(--gold-soft);
+}
+
+/* Notification bell with count */
+.topbar-bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 42px; height: 42px;
+  border-radius: 50%;
+  color: #fff;
+}
+.topbar-bell:hover { background: rgba(255,255,255,.14); }
+.topbar-bell .bell-count {
+  position: absolute;
+  top: 2px; right: 0;
+  min-width: 18px; height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--brown);
+  font: 700 11px/18px var(--font-body);
+  text-align: center;
+}
+.topbar-bell .bell-count[data-zero="true"] { display: none; }
+
+.topbar-right { display: flex; align-items: center; gap: 14px; }
+
+/* Brand block: logo + name + subtitle, same on every page */
+.brand-logo { flex: none; width: 64px; height: 64px; object-fit: contain; }
+.brand-text { display: grid; gap: 2px; line-height: 1.15; }
+.brand-text strong { font: 600 24px var(--font-display); }
+.brand-text .brand-sub { white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .topbar-title-group { gap: 12px; }
+  .topbar-emblem { display: none; }
+  .topbar-rule { margin-top: 12px; }
+  .topbar-right { gap: 8px; }
+  .brand-logo { width: 48px; height: 48px; }
+  .brand-text strong { font-size: 20px; }
+}
+
+
+/* ---- 26c. Bell + Admin chip (icon badge: icon · name / role · chevron) ---- */
+/*
+   Markup for the chip:
+
+   <div class="user-chip">
+     <span class="user-avatar user-avatar-fallback" aria-hidden="true">
+       <svg viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.4 0-8 2.2-8 5v1h16v-1c0-2.8-3.6-5-8-5Z"/></svg>
+     </span>
+     <span class="chip-text">
+       <strong>Parish Administrator</strong>
+       <small>Administrator</small>
+     </span>
+     <svg class="chip-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+   </div>
+*/
+.topbar-right { gap: 0; align-items: center; }
+
+.topbar-bell { width: 44px; height: 44px; margin-right: 14px; }
+.topbar-bell svg { width: 26px; height: 26px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.topbar-bell .bell-count {
+  top: 1px; right: -2px;
+  min-width: 19px; height: 19px;
+  border: 1.5px solid rgba(255,255,255,.85);
+  background: linear-gradient(135deg, #D9B15A, #B88A3A);
+  color: #fff;
+  font-size: 11px; line-height: 16px;
+}
+
+/* Chip: a light pill that stands out from the dark photo */
+.topbar .user-chip {
+  gap: 12px;
+  padding: 6px 16px 6px 6px;
+  background: rgba(255, 253, 247, .94);
+  border: 1px solid rgba(255, 255, 255, .7);
+  border-radius: 999px;
+  color: var(--brown);
+  box-shadow: 0 6px 16px rgba(30, 18, 6, .28);
+  backdrop-filter: none;
+  font-size: 17px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.topbar .user-chip:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(30, 18, 6, .34);
+}
+
+/* Round gold user icon */
+.topbar .user-avatar,
+.topbar .user-avatar-fallback {
+  width: 42px; height: 42px; flex-basis: 42px;
+  border: 0;
+  background: linear-gradient(135deg, #A97C2E, #C69C4E);
+  color: #fff;
+}
+.topbar .user-avatar svg { width: 22px; height: 22px; fill: currentColor; }
+
+/* Name on top, role underneath */
+.chip-text { display: grid; line-height: 1.2; text-align: left; }
+.chip-text strong { font: 600 16px var(--font-body); color: var(--brown); }
+.chip-text small {
+  font: 600 11.5px var(--font-body);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--gold-deep);
+}
+
+.topbar .user-chip .chip-chevron { width: 16px; height: 16px; color: var(--brown-medium); stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (max-width: 760px) {
+  .topbar-bell { margin-right: 6px; }
+  /* on phones the chip collapses to the round icon only */
+  .topbar .user-chip { padding: 3px; }
+  .topbar .user-chip .chip-text,
+  .topbar .user-chip .chip-chevron { display: none !important; }
+  .topbar .user-avatar { width: 38px; height: 38px; flex-basis: 38px; }
+}
+
+
+/* ---- 26d. Fixes from dashboard screenshot -------------------------------- */
+/* 1. Seam under the banner wave: the base body glows tint the page slightly
+      darker than the wave's flat ivory fill. Use a flat ivory behind the wave. */
+body {
+  background:
+    radial-gradient(circle at 0% 100%, rgba(228,211,162,.35), transparent 28rem),
+    var(--ivory);
+}
+
+/* 2. "Needs attention" rows: rounded corners curled the bottom rule at the ends. */
+.dashboard-task,
+.dashboard-schedule-row { border-radius: 0; }
+.dashboard-task:last-child,
+.dashboard-schedule-row:last-child { border-bottom: 0; }
+
+
+/* ==========================================================================
+   27. SACRED SPACE LAYER
+   It only overrides; nothing above needs to be deleted.
+
+   What it does
+     27a  Brand emblem: a church-window arch with a cross (no markup change)
+     27b  Sidebar: cloister-arch lattice, soft altar glow, church silhouette
+     27c  Banner: soft light rays through stained glass, cross eyebrow
+     27d  Cards, stat tiles, tables, modals: quiet church-themed polish
+   ========================================================================== */
+
+
+/* ==========================================================================
+   27a. BRAND EMBLEM
+   Turns the gold circle with the star into an arched church window with a
+   cross. Works with your current markup; the old glyph is hidden.
+   ========================================================================== */
+.brand { position: relative; gap: 16px; padding-bottom: 34px; margin-bottom: 6px; }
+
+.brand-mark {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 54px;
+  font-size: 0;            /* hides the old ✦ glyph */
+  color: transparent;
+  border-radius: 22px 22px 7px 7px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 54'%3E%3Cpath d='M6.5 50V23a15.5 15.5 0 0 1 31 0V50Z' fill='none' stroke='%23FFFDF8' stroke-opacity='.55' stroke-width='1'/%3E%3Cpath d='M20.2 15h3.6v8.2H31v3.6h-7.2V41h-3.6V26.8H13v-3.6h7.2Z' fill='%23FFFDF8'/%3E%3C/svg%3E") center / 100% 100% no-repeat,
+    linear-gradient(160deg, #DDB862 0%, #B88A3A 55%, #8F6A24 100%);
+  box-shadow:
+    0 12px 22px rgba(143,106,36,.32),
+    inset 0 1px 0 rgba(255,255,255,.5);
+}
+.brand-mark > svg { display: none; }
+
+/* Halo: a thin outer arch around the emblem */
+.brand-mark::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 1px solid var(--gold);
+  border-radius: 27px 27px 11px 11px;
+  opacity: .45;
+  transition: inset .3s var(--ease), opacity .3s ease;
+}
+.brand:hover .brand-mark { transform: translateY(-2px); }
+.brand:hover .brand-mark::before { inset: -8px; opacity: .8; }
+
+.brand-text strong,
+.brand { font-family: var(--font-display); letter-spacing: .005em; }
+
+/* Ornamental divider under the brand: line, diamond, line */
+.brand::after {
+  content: "";
+  position: absolute;
+  left: 10px; right: 10px; bottom: 12px;
+  height: 9px;
+  background:
+    linear-gradient(90deg, transparent, var(--gold-soft) 85%) left center / calc(50% - 10px) 1px no-repeat,
+    linear-gradient(270deg, transparent, var(--gold-soft) 85%) right center / calc(50% - 10px) 1px no-repeat;
+}
+.brand::before {
+  content: "";
+  position: absolute;
+  left: 50%; bottom: 12px;
+  width: 7px; height: 7px;
+  background: var(--gold);
+  transform: translate(-50%, 50%) rotate(45deg);
+}
+
+/* Optional subtitle (add <span class="brand-sub">Administrator</span> in .brand-text) */
+.brand-text .brand-sub { font-size: 11px; letter-spacing: .16em; color: var(--gold-deep); }
+
+
+/* ==========================================================================
+   27b. SIDEBAR BACKGROUND
+   Layers, top to bottom: church silhouette, altar glow, arch lattice, base.
+   ========================================================================== */
+.sidebar {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 264 150'%3E%3Cg fill='%23B88A3A' opacity='.22'%3E%3Cpath d='M70 96 132 70 194 96V140H70Z'/%3E%3Cpath d='M112 140V60L132 16 152 60V140Z'/%3E%3Cpath d='M70 140V84L84 52 98 84V140Z'/%3E%3Cpath d='M166 140V84L180 52 194 84V140Z'/%3E%3Crect x='0' y='140' width='264' height='10'/%3E%3Crect x='130.5' y='2' width='3' height='15'/%3E%3Crect x='126' y='7' width='12' height='3'/%3E%3C/g%3E%3Cg fill='%23F6ECD6'%3E%3Cpath d='M124 140V121a8 8 0 0 1 16 0V140Z'/%3E%3Ccircle cx='132' cy='84' r='7'/%3E%3Cpath d='M81 124V112a3 3 0 0 1 6 0V124Z'/%3E%3Cpath d='M177 124V112a3 3 0 0 1 6 0V124Z'/%3E%3Cpath d='M81 98V92a3 3 0 0 1 6 0V98Z'/%3E%3Cpath d='M177 98V92a3 3 0 0 1 6 0V98Z'/%3E%3C/g%3E%3C/svg%3E") center bottom / 100% auto no-repeat,
+    radial-gradient(ellipse 120% 38% at 50% -6%, rgba(228,190,100,.55), transparent 70%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='64' viewBox='0 0 48 64'%3E%3Cpath d='M4 64V34Q4 14 24 3Q44 14 44 34V64' fill='none' stroke='%23B88A3A' stroke-opacity='.12'/%3E%3Cpath d='M12 64V38Q12 22 24 13Q36 22 36 38V64' fill='none' stroke='%23B88A3A' stroke-opacity='.09'/%3E%3Cpath d='M24 28v10M20 32h8' stroke='%23B88A3A' stroke-opacity='.14' stroke-linecap='round'/%3E%3C/svg%3E") 0 0 / 48px 64px repeat,
+    linear-gradient(180deg, #FCF7EA 0%, #F6ECD6 100%);
+
+  /* Gold edge that fades at the top and bottom instead of a flat line */
+  border-right: 1px solid transparent;
+  border-image: linear-gradient(180deg, rgba(184,138,58,0), #E4D3A2 14%, #E4D3A2 86%, rgba(184,138,58,0)) 1;
+  box-shadow: 10px 0 36px rgba(46,31,20,.07);
+}
+/* Keep the last links clear of the silhouette */
+.sidebar { padding-bottom: calc(132px + env(safe-area-inset-bottom, 0px)); }
+
+/* Active link: a touch of depth */
+.nav a.active { box-shadow: 0 10px 20px rgba(143,106,36,.3), inset 0 1px 0 rgba(255,255,255,.3); }
+
+/* Admin section headings: label, then a fading rule */
+.admin-sidebar .admin-nav-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 0;
+  padding-top: 16px;
+}
+.admin-sidebar .admin-nav-heading::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(184,138,58,.5), transparent);
+}
+
+/* Scripture footer (if you use .sidebar-verse): small cross above the text */
+.sidebar-verse { position: relative; z-index: 1; }
+.sidebar-verse::before {
+  content: "";
+  display: block;
+  width: 12px; height: 16px;
+  margin: 0 auto 10px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16'%3E%3Cpath d='M5 0h2v4.5h4.5v2H7V16H5V6.5H.5v-2H5Z' fill='%23B88A3A'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+@media (max-width: 760px) {
+  .sidebar { padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px)); }
+  .brand-mark { width: 40px; height: 50px; border-radius: 20px 20px 6px 6px; }
+}
+
+
+/* ==========================================================================
+   27c. BANNER (TOPBAR)
+   Soft rays of light, like sun through stained glass. The rose-window
+   circle watermark was removed because it competed with the chalice photo.
+   ========================================================================== */
+.topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    /* light rays */
+    conic-gradient(from 196deg at 92% 6%, transparent 0 18deg, rgba(255,224,150,.14) 26deg, transparent 38deg, rgba(255,224,150,.10) 50deg, transparent 62deg),
+    radial-gradient(circle at 90% 20%, rgba(255,205,110,.25), transparent 40%);
+  opacity: .9;
+}
+
+/* A small cross replaces the eyebrow's gold dash */
+.topbar .eyebrow::before {
+  display: inline-block;
+  width: 12px;
+  height: 16px;
+  border-radius: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16'%3E%3Cpath d='M5 0h2v4.5h4.5v2H7V16H5V6.5H.5v-2H5Z' fill='%23E4D3A2'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+
+/* ==========================================================================
+   27d. CARDS, TABLES, MODALS
+   ========================================================================== */
+.card {
+  background: linear-gradient(180deg, #FFFEFB 0%, #FFFCF3 100%);
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,.95);
+}
+
+/* Stat tiles: a faint arched-window cross in the corner */
+.stat::after {
+  content: "";
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  width: 38px;
+  height: 48px;
+  opacity: .14;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 54'%3E%3Cpath d='M3 51V22a19 19 0 0 1 38 0V51Z' fill='none' stroke='%238F6A24' stroke-width='2'/%3E%3Cpath d='M20 13h4v9h8v4h-8v16h-4V26h-8v-4h8Z' fill='%238F6A24'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: opacity .25s ease, transform .3s var(--ease);
+}
+.stat:hover::after { opacity: .26; transform: translateY(-2px); }
+
+/* Table headers: serif, gold-tinted, easier to scan */
+.table th {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: var(--gold-deep);
+  background: linear-gradient(180deg, #F8EFD3, #F3E6C2);
+}
+.table tbody tr:hover { background: rgba(244,231,198,.5); }
+
+/* Dialogs: a gold lintel across the top */
+.booking-modal-dialog,
+.service-modal-dialog,
+.submission-success-card,
+.booking-success-dialog { border-top: 3px solid var(--gold); }
+
+/* Primary buttons: slightly richer gold */
+.btn { background: linear-gradient(180deg, #C29643 0%, #96702A 100%); }
+
+/* Focus ring that matches the theme */
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline-color: rgba(184,138,58,.55);
+}
+
+/* Slim gold scrollbars */
+* { scrollbar-width: thin; scrollbar-color: #D9C48A transparent; }
+
+/* ==========================================================================
+   28. PARISHIONER PORTAL: sidebar + banner markup
+   Styles for the classes used by parishioner/includes/sidebar.php and
+   header.php, which had no rules before (so their inline SVG icons rendered
+   at full size): .ico, .nav-heading, .hero-emblem, .hero-sub, .hero-ornament,
+   .topbar-tools, .bell, .hero-chevron, .hero-art, .parishioner-display-name.
+   ========================================================================== */
+
+/* ---- Sidebar ------------------------------------------------------------ */
+.brand { gap: 14px; padding-inline: 6px; }
+.brand-text strong { font-size: 22px; white-space: nowrap; }
+.brand-text small { white-space: nowrap; letter-spacing: .1em; }
+
+.nav a .ico {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nav a span { min-width: 0; }
+
+.nav-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 12px 4px;
+  padding-top: 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+  color: var(--gold-deep);
+}
+.nav-heading::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(184,138,58,.5), transparent);
+}
+
+/* ---- Banner: title group ------------------------------------------------ */
+@media (min-width: 761px) {
+  .parishioner-title-group {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 22px;
+    align-items: center;
+    min-width: 0;
+  }
+  .parishioner-title-group > :not(.hero-emblem):not(.mobile-toggle) { grid-column: 2; }
+  .parishioner-title-group > .hero-emblem { grid-column: 1; grid-row: 1 / span 4; }
+}
+
+.hero-emblem {
+  width: 76px;
+  height: 96px;
+  flex: none;
+  color: var(--gold-soft);
+  opacity: .95;
+  filter: drop-shadow(0 2px 8px rgba(0,0,0,.35));
+}
+.hero-sub { max-width: 620px; }
+
+/* Gold rule with a centred diamond */
+.hero-ornament {
+  position: relative;
+  display: block;
+  width: min(300px, 70%);
+  height: 1px;
+  margin-top: 20px;
+  background: linear-gradient(90deg, transparent, var(--gold-soft) 18%, var(--gold-soft) 82%, transparent);
+}
+.hero-ornament i {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 8px; height: 8px;
+  background: var(--gold-soft);
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: -18px 0 0 -2px var(--gold-soft), 18px 0 0 -2px var(--gold-soft);
+}
+
+/* The vector chalice duplicated the chalice in the banner photo, so it is off
+   by default. Delete this rule to show it again. */
+.hero-art { display: none; }
+
+/* ---- Banner: bell + user chip ------------------------------------------- */
+.topbar-tools { display: flex; align-items: center; flex: none; }
+
+.bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: 14px;
+  border-radius: 50%;
+  color: #fff;
+}
+.bell:hover { background: rgba(255,255,255,.14); }
+.bell svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.bell b {
+  position: absolute;
+  top: 1px; right: -2px;
+  min-width: 19px; height: 19px;
+  padding: 0 5px;
+  border: 1.5px solid rgba(255,255,255,.85);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #D9B15A, #B88A3A);
+  color: #fff;
+  font: 700 11px/16px var(--font-body);
+  text-align: center;
+}
+
+.parishioner-user-chip { flex: none; }
+.parishioner-display-name {
+  font: 600 16px var(--font-body);
+  white-space: nowrap;
+  color: var(--brown);
+}
+.hero-chevron {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: var(--brown-medium);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---- Phones ------------------------------------------------------------- */
+@media (max-width: 760px) {
+  .hero-emblem { display: none; }
+  .parishioner-title-group .hero-sub,
+  .parishioner-title-group .hero-ornament { grid-column: 1 / -1; }
+  .parishioner-title-group .hero-sub { margin-top: 8px; font-size: 14px; line-height: 1.5; }
+  .parishioner-title-group .hero-ornament { margin-top: 12px; }
+  .bell { width: 40px; height: 40px; margin-right: 6px; }
+  .hero-chevron { display: none; }
+  .parishioner-topbar .topbar-tools { align-self: center; }
+} 
+
+/* ==========================================================================
+   29. BANNER HEIGHT
+   ========================================================================== */
+.topbar {
+  padding-top: clamp(16px, 2vw, 24px);
+  padding-bottom: clamp(56px, 6.5vw, 84px);   /* was clamp(78px, 9vw, 118px) */
+}
+.topbar::after {
+  height: clamp(48px, 6vw, 84px);             /* was clamp(64px, 8vw, 112px) */
+}
+
+@media (max-width: 760px) {
+  .topbar { padding-bottom: 56px; }           /* was 70px */
+}
+
+/* APPOINTMENT WORKFLOW STATUS BADGES */
+.badge.pending { background:#F4E5BD; color:#6E531B; border-color:#E4CC8C; }
+.badge.needs_action { background:#FFF0C7; color:#7A5411; border-color:#E6C46D; }
+.badge.resubmitted { background:#E8E2F4; color:#5E4A7A; border-color:#CFC1E5; }
+.badge.approved, .badge.completed { background:var(--sage-bg); color:#4E5A2E; border-color:#CBD3A3; }
+.badge.rejected, .badge.cancelled { background:var(--rose-bg); color:#8A4848; border-color:#E6C1B9; }
+
+
+/* Admin-direct reschedule: waiting for parishioner confirmation */
+.badge.rescheduled_pending {
+  background: #FFF0C7;
+  color: #7A5411;
+  border-color: #E6C46D;
+}
+/* ==========================================================
+   PARISHIONER DESKTOP LAYOUT SAFETY FIX
+   IMPORTANT:
+   - Do NOT override .shell, .sidebar, or .main globally here.
+   - The base APP SHELL rules already control both Admin and Parishioner.
+   - Only parishioner-specific header elements are corrected below.
+   ========================================================== */
+
+@media (min-width: 761px) {
+
+    /* Only the parishioner banner is allowed to escape the main padding. */
+    .main > .parishioner-topbar {
+        width: auto !important;
+        max-width: none !important;
+        margin-left: calc(-1 * var(--main-pad)) !important;
+        margin-right: calc(-1 * var(--main-pad)) !important;
+    }
+
+    /* Keep the parishioner title and tools on the same desktop row. */
+    .parishioner-topbar {
+        display: flex !important;
+        flex-direction: row !important;
+        align-items: flex-start !important;
+        justify-content: space-between !important;
+        min-width: 0 !important;
+    }
+
+    .parishioner-topbar .parishioner-title-group {
+        flex: 1 1 auto !important;
+        width: auto !important;
+        min-width: 0 !important;
+    }
+
+    .parishioner-topbar .topbar-tools {
+        flex: 0 0 auto !important;
+        width: auto !important;
+    }
+}
+
+/* ==========================================================
+   DESKTOP APP-SHELL STABILITY
+   Uses the original shared layout without forcing either role's
+   page header into the sidebar column.
+   ========================================================== */
+
+@media (min-width: 761px) {
+
+    .shell {
+        display: grid;
+        grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+        width: 100%;
+        min-width: 0;
+        min-height: 100vh;
+    }
+
+    .shell > .sidebar {
+        grid-column: 1;
+        min-width: 0;
+    }
+
+    .shell > .main {
+        grid-column: 2;
+        min-width: 0;
+        width: 100%;
+    }
+
+    /* Admin uses the normal shared topbar. It must stay inside .main. */
+    .shell > .main > .topbar:not(.parishioner-topbar) {
+        width: auto;
+        max-width: none;
+    }
+}

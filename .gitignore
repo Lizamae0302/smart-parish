@@ -1,0 +1,43 @@
+
+# Smart Parish Management System
+
+# API keys and environment variables
+.env
+.env.*
+!.env.example
+**/env.php
+**/secrets.php
+**/credentials.json
+*.pem
+*.key
+
+# Local configuration
+**/config.local.php
+**/config/database.local.php
+
+# Database exports and backups
+*.sql
+*.sql.gz
+*.sqlite
+*.db
+*.bak
+/backups/
+
+# Composer dependencies
+/vendor/
+
+# Logs and temporary files
+*.log
+/logs/
+/tmp/
+/cache/
+
+# VS Code and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# User uploads (optional)
+# /uploads/
+# /assets/uploads/

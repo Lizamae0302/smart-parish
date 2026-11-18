@@ -1,0 +1,233 @@
+/* ==========================================================================
+   PARISH THEME: layered on top of style.css (load or concatenate AFTER it)
+   Matches the "Parish Admin / Mass Manager" mockup.
+   Fonts are imported by the merge script; this file has no @import.
+   ========================================================================== */
+
+:root {
+  /* Tokens: override the base file */
+  --ivory:        #FBF5E8;
+  --paper:        #FFFDF8;
+  --cream:        #F4E7C6;
+  --gold:         #B88A3A;
+  --gold-deep:    #8F6A24;
+  --gold-soft:    #E4D3A2;
+  --gold-mist:    #F3E9C3;
+  --brown:        #2E1F14;
+  --brown-2:      #3A281A;
+  --brown-medium: #5C4632;
+  --sage:         #2F7A4B;
+  --sage-bg:      #E6F1E4;
+  --rose:         #A4473F;
+  --rose-bg:      #FBE9E6;
+
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+  --font-body:    "EB Garamond", Georgia, "Times New Roman", serif;
+
+  /* Optional: set to url("../img/altar-hero.jpg") once you add the photo */
+  --hero-image: none;
+
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r: 22px;
+  --shadow: 0 1px 2px rgba(46,31,20,.04), 0 12px 30px rgba(46,31,20,.07);
+}
+
+body { font-size: 17px; line-height: 1.55; }
+h1, h2, h3, h4, .serif { font-weight: 600; }
+h2 { font-size: 26px; }
+
+
+/* ---- Sidebar ---------------------------------------------------------- */
+.sidebar { background: linear-gradient(180deg, #FCF7EA 0%, #F6ECD6 100%); }
+
+.brand { font-size: 22px; align-items: center; }
+.brand small,
+.brand .brand-sub {
+  display: block;
+  font: 600 9.5px/1.3 var(--font-body);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--brown-medium);
+}
+
+.nav a { font-size: 17px; border-radius: 14px; }
+.nav a:hover { background: rgba(228,211,162,.4); transform: none; }
+.nav a.active {
+  background: linear-gradient(135deg, #A97C2E 0%, #C69C4E 100%);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(143,106,36,.28);
+}
+.nav a.active::after { content: "›"; margin-left: auto; font-size: 22px; line-height: 1; }
+
+.admin-sidebar .admin-nav-heading {
+  border-top: 1px solid rgba(184,138,58,.22);
+  font-size: 11.5px;
+  letter-spacing: .18em;
+  color: var(--gold-deep);
+}
+
+/* Scripture footer in the sidebar (add <div class="sidebar-verse"> in markup) */
+.sidebar-verse {
+  margin-top: auto;
+  padding: 22px 12px 4px;
+  text-align: center;
+  font-style: italic;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--brown-medium);
+}
+.sidebar-verse cite {
+  display: block;
+  margin-top: 8px;
+  font-style: normal;
+  font-size: 12.5px;
+}
+.sidebar-verse cite::after {
+  content: "";
+  display: block;
+  width: 70%;
+  height: 1px;
+  margin: 10px auto 0;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+}
+
+
+/* ---- Banner (topbar) -------------------------------------------------- */
+.topbar {
+  background:
+    linear-gradient(100deg, rgba(34,21,10,.88) 0%, rgba(58,38,16,.72) 45%, rgba(90,62,24,.35) 100%),
+    var(--hero-image) center / cover no-repeat,
+    linear-gradient(110deg, #3A2814 0%, #6B4A1E 55%, #A47B2A 100%);
+}
+.topbar::after {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 120' preserveAspectRatio='none'%3E%3Cpath d='M0,70 C360,118 760,108 1120,56 C1260,34 1380,14 1440,4 L1440,120 L0,120 Z' fill='%23E4C77E' fill-opacity='.55'/%3E%3Cpath d='M0,96 C360,126 760,120 1120,80 C1260,62 1380,44 1440,30 L1440,120 L0,120 Z' fill='%23FBF5E8'/%3E%3C/svg%3E") center bottom / 100% 100% no-repeat;
+}
+.topbar h1 { font-size: clamp(36px, 4.6vw, 62px); font-weight: 600; }
+.topbar .eyebrow { font-size: 14px; letter-spacing: .3em; }
+.topbar p, .topbar .muted { font-size: 18px; max-width: 620px; }
+.topbar .user-chip { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.35); }
+
+/* Gold rule with a diamond under the banner copy (add class="topbar-rule") */
+.topbar-rule {
+  display: block;
+  width: min(280px, 60%);
+  height: 1px;
+  margin-top: 18px;
+  background: linear-gradient(90deg, var(--gold-soft), transparent);
+}
+
+
+/* ---- Cards and section headers --------------------------------------- */
+.card { border-color: #EFE3C3; border-radius: 24px; }
+
+/* Icon tile beside a card title (add <span class="card-icon"> in markup) */
+.card-head { display: flex; align-items: center; gap: 18px; }
+.card-head h2 { margin: 0; }
+.card-head p { margin: 2px 0 0; color: var(--brown-medium); }
+.card-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #A97C2E, #C69C4E);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(143,106,36,.25);
+}
+.card-icon.round { border-radius: 50%; }
+.card-head .actions { margin-left: auto; }
+
+
+/* ---- Buttons ---------------------------------------------------------- */
+.btn {
+  background: linear-gradient(180deg, #B98C3D 0%, #96702A 100%);
+  box-shadow: 0 8px 18px rgba(143,106,36,.28);
+  font-weight: 600;
+}
+.btn.light {
+  background: var(--paper);
+  color: var(--brown);
+  border: 1px solid var(--gold-soft);
+}
+.btn.light:hover { background: var(--cream); border-color: var(--gold); }
+
+.btn.small,
+.btn.light.small {
+  background: var(--paper);
+  border: 1px solid #EFE3C3;
+  box-shadow: 0 2px 6px rgba(46,31,20,.05);
+  color: var(--brown);
+}
+.btn.small:hover,
+.btn.light.small:hover { background: var(--cream); }
+.btn.danger.small { background: var(--rose-bg); border-color: #F0CFC9; color: var(--rose); }
+
+
+/* ---- Filter bar ------------------------------------------------------- */
+.live-filter-bar { background: #FAF3E2; border-color: #EFE3C3; border-radius: 18px; padding: 16px; }
+.live-filter-bar .field > span { font-weight: 500; font-size: 15px; }
+.live-filter-bar .field input,
+.live-filter-bar .field select { background: #fff; border-color: #EFE3C3; }
+.live-filter-bar [data-live-clear] {
+  background: linear-gradient(180deg, #B98C3D, #96702A);
+  color: #fff;
+}
+.live-filter-meta { font-size: 14.5px; }
+
+
+/* ---- Schedule rows (Mass Manager) ------------------------------------ */
+.mass-row,
+.service-manage-item {
+  position: relative;
+  padding: 20px 22px 20px 26px;
+  margin-top: 12px;
+  border: 1px solid #EFE3C3;
+  border-radius: 18px;
+  background: var(--paper);
+}
+.mass-row::before,
+.service-manage-item::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 5px;
+  border-radius: 18px 0 0 18px;
+  background: linear-gradient(180deg, var(--gold), var(--gold-soft));
+}
+.service-manage-item:first-child { border-top: 1px solid #EFE3C3; }
+
+.mass-row-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--cream);
+  color: var(--gold-deep);
+  font-size: 28px;
+}
+.mass-row h3 { margin: 0; font-size: 24px; }
+.mass-time { font: 600 20px var(--font-display); }
+
+/* Language / type chips */
+.badge { font-family: var(--font-body); font-size: 14px; font-weight: 600; }
+.badge.chip { background: var(--gold-mist); border-color: #EBD99B; color: var(--brown); }
+
+/* Active / Disabled status pill with a dot */
+.badge.approved, .badge.active { background: var(--sage-bg); color: var(--sage); border-color: #CFE3CB; }
+.badge.active::before,
+.badge.approved::before {
+  content: "";
+  display: inline-block;
+  width: 8px; height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+
+/* ---- Motion: keep the original page-load rise, calm the hover lifts ---- */
+.stat:hover, .parish-news-card:hover, .wr-card:hover { transform: none; box-shadow: var(--shadow-hover); }
