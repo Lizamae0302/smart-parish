@@ -280,28 +280,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $month = $_GET['month'] ?? $parishMonth;
 
-if (!preg_match('/^\d{4}-\d{2}$/', $month)) {
+/*
+ * Validate both the format and the actual month value.
+ * This prevents invalid dates from being interpreted as a
+ * Unix timestamp (which can cause the calendar to show 1970).
+ */
+if (
+    !is_string($month) ||
+    !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)
+) {
     $month = $parishMonth;
 }
 
-$first = $month . '-01';
-
-$days = (int)date(
-    't',
-    strtotime($first)
+$calendarMonth = DateTimeImmutable::createFromFormat(
+    '!Y-m-d',
+    $month . '-01',
+    $parishTz
 );
 
-$offset = (int)date(
-    'N',
-    strtotime($first)
-);
+$dateErrors = DateTimeImmutable::getLastErrors();
 
+if (
+    $calendarMonth === false ||
+    ($dateErrors !== false &&
+        ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0))
+) {
+    $month = $parishMonth;
+    $calendarMonth = DateTimeImmutable::createFromFormat(
+        '!Y-m-d',
+        $month . '-01',
+        $parishTz
+    );
+}
+
+$first = $calendarMonth->format('Y-m-d');
+$days = (int)$calendarMonth->format('t');
+$offset = (int)$calendarMonth->format('N');
 $start = $first;
-
-$end = date(
-    'Y-m-t',
-    strtotime($first)
-);
+$end = $calendarMonth->format('Y-m-t');
 
 
 /*
@@ -352,15 +368,8 @@ $masses = calendar_mass_entries(
 |--------------------------------------------------------------------------
 */
 
-$prev = date(
-    'Y-m',
-    strtotime($first . ' -1 month')
-);
-
-$next = date(
-    'Y-m',
-    strtotime($first . ' +1 month')
-);
+$prev = $calendarMonth->modify('-1 month')->format('Y-m');
+$next = $calendarMonth->modify('+1 month')->format('Y-m');
 
 $today = $parishToday;
 
@@ -1194,10 +1203,7 @@ function tlabel($start, $end = null)
         </div>
 
         <h1>
-            <?= date(
-                'F Y',
-                strtotime($first)
-            ) ?>
+            <?= e($calendarMonth->format('F Y')) ?>
         </h1>
 
         <div class="dashboard-bible-verse">

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require '../config/db.php';
 require '../config/mass_schedule.php';
+require_once '../config/resource_pricing.php';
 require '../config/auth.php';
 
 require_role('parishioner', 'login.php');
@@ -10,6 +11,38 @@ require_role('parishioner', 'login.php');
 date_default_timezone_set('Asia/Manila');
 
 $u = current_user();
+
+/*
+|--------------------------------------------------------------------------
+| RESERVATION TIME WINDOW
+|--------------------------------------------------------------------------
+| Resources can only be reserved from RESOURCE_OPEN_TIME (earliest start)
+| until RESOURCE_CLOSE_TIME (latest end). Change these two lines if the
+| parish changes its schedule; the form and the server check both follow.
+*/
+define('RESOURCE_OPEN_TIME', '10:00:00');   // 10:00 AM - earliest start
+define('RESOURCE_CLOSE_TIME', '20:00:00');  // 08:00 PM - latest end
+
+/** Selectable times every 30 minutes, from opening to closing time. */
+function resource_time_slots(): array
+{
+    $slots = [];
+    $t = strtotime('2000-01-01 ' . RESOURCE_OPEN_TIME);
+    $last = strtotime('2000-01-01 ' . RESOURCE_CLOSE_TIME);
+
+    for (; $t <= $last; $t += 1800) {
+        $slots[] = [
+            'value' => date('H:i', $t),
+            'label' => date('g:i A', $t)
+        ];
+    }
+
+    return $slots;
+}
+
+$resourceTimeSlots = resource_time_slots();
+$resourceOpenLabel = date('g:i A', strtotime('2000-01-01 ' . RESOURCE_OPEN_TIME));
+$resourceCloseLabel = date('g:i A', strtotime('2000-01-01 ' . RESOURCE_CLOSE_TIME));
 
 /* ============================================================
    SAFE BOOKING TEXT / PERSON-NAME VALIDATION
@@ -36,6 +69,29 @@ function resource_valid_plain_text(string $value): bool
         && preg_match('/^[\p{L}\p{N}\s,.\-\/#()]+$/u', $value) === 1;
 }
 
+/**
+ * Chairs / tables: whole numbers only (no decimals), from 0 to 1,000.
+ */
+function resource_valid_quantity($raw, string $label): int
+{
+    $raw = trim((string)$raw);
+
+    if ($raw === '') {
+        return 0;
+    }
+
+    if (!preg_match('/^\d+$/', $raw)) {
+        throw new Exception($label . ' must be a whole number (no decimals).');
+    }
+
+    $number = (int)$raw;
+
+    if ($number > 1000) {
+        throw new Exception($label . ' cannot be more than 1,000.');
+    }
+
+    return $number;
+}
 
 
 /*
@@ -59,119 +115,43 @@ $paymentSettings = $pdo->query(
 |--------------------------------------------------------------------------
 */
 
-function resource_booking_upload(
-    array $file,
-    string $referenceNo
-): string {
-
-    if (
-        !isset($file['error']) ||
-        $file['error'] !== UPLOAD_ERR_OK
-    ) {
-        throw new Exception(
-            'Proof of payment is required.'
-        );
+function resource_booking_upload(array $file, string $referenceNo): string
+{
+    if (!isset($file['error']) || $file['error'] !== UPLOAD_ERR_OK) {
+        throw new Exception('Proof of payment is required.');
     }
 
-
-    if (
-        ($file['size'] ?? 0)
-        > 5 * 1024 * 1024
-    ) {
-        throw new Exception(
-            'Proof of payment must not exceed 5 MB.'
-        );
+    if (($file['size'] ?? 0) > 5 * 1024 * 1024) {
+        throw new Exception('Proof of payment must not exceed 5 MB.');
     }
 
-
-    $finfo = new finfo(
-        FILEINFO_MIME_TYPE
-    );
-
-
-    $mime = $finfo->file(
-        $file['tmp_name']
-    );
-
+    $finfo = new finfo(FILEINFO_MIME_TYPE);
+    $mime = $finfo->file($file['tmp_name']);
 
     $allowed = [
-
         'image/jpeg' => 'jpg',
-
-        'image/png' => 'png',
-
+        'image/png'  => 'png',
         'image/webp' => 'webp'
-
     ];
 
-
-    if (
-        !isset(
-            $allowed[$mime]
-        )
-    ) {
-
-        throw new Exception(
-            'Proof of payment must be JPG, JPEG, PNG, or WEBP.'
-        );
-
+    if (!isset($allowed[$mime])) {
+        throw new Exception('Proof of payment must be JPG, JPEG, PNG, or WEBP.');
     }
 
+    $uploadDir = dirname(__DIR__) . '/uploads/payment_receipts/';
 
-    $uploadDir =
-        dirname(__DIR__)
-        . '/uploads/payment_receipts/';
-
-
-    if (
-        !is_dir($uploadDir) &&
-        !mkdir(
-            $uploadDir,
-            0775,
-            true
-        ) &&
-        !is_dir($uploadDir)
-    ) {
-
-        throw new Exception(
-            'Unable to create the payment receipt upload folder.'
-        );
-
+    if (!is_dir($uploadDir) && !mkdir($uploadDir, 0775, true) && !is_dir($uploadDir)) {
+        throw new Exception('Unable to create the payment receipt upload folder.');
     }
 
+    $filename = $referenceNo . '-' . bin2hex(random_bytes(5)) . '.' . $allowed[$mime];
+    $target = $uploadDir . $filename;
 
-    $filename =
-        $referenceNo
-        . '-'
-        . bin2hex(
-            random_bytes(5)
-        )
-        . '.'
-        . $allowed[$mime];
-
-
-    $target =
-        $uploadDir
-        . $filename;
-
-
-    if (
-        !move_uploaded_file(
-            $file['tmp_name'],
-            $target
-        )
-    ) {
-
-        throw new Exception(
-            'Unable to upload the proof of payment.'
-        );
-
+    if (!move_uploaded_file($file['tmp_name'], $target)) {
+        throw new Exception('Unable to upload the proof of payment.');
     }
 
-
-    return
-        'uploads/payment_receipts/'
-        . $filename;
+    return 'uploads/payment_receipts/' . $filename;
 }
 
 
@@ -189,135 +169,40 @@ function resource_booking_upload(
 
 if (
     $_SERVER['REQUEST_METHOD'] === 'GET' &&
-    ($_GET['ajax'] ?? '')
-        === 'booked_resource_times'
+    ($_GET['ajax'] ?? '') === 'booked_resource_times'
 ) {
+    header('Content-Type: application/json; charset=utf-8');
 
-    header(
-        'Content-Type: application/json; charset=utf-8'
-    );
+    $resourceId = (int)($_GET['resource_id'] ?? 0);
+    $bookingDate = trim($_GET['date'] ?? '');
 
-
-    $resourceId =
-        (int)(
-            $_GET['resource_id']
-            ?? 0
-        );
-
-
-    $bookingDate =
-        trim(
-            $_GET['date']
-            ?? ''
-        );
-
-
-    if (
-        $resourceId < 1 ||
-        !preg_match(
-            '/^\d{4}-\d{2}-\d{2}$/',
-            $bookingDate
-        )
-    ) {
-
-        echo json_encode([
-
-            'ok' => false,
-
-            'bookings' => []
-
-        ]);
-
+    if ($resourceId < 1 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $bookingDate)) {
+        echo json_encode(['ok' => false, 'bookings' => []]);
         exit;
-
     }
 
-
     $stmt = $pdo->prepare(
-
-        "SELECT
-            start_time,
-            end_time,
-            status
-
+        "SELECT start_time, end_time, status
          FROM appointments
-
          WHERE resource_id = ?
-
            AND appointment_date = ?
-
-           AND status NOT IN (
-                'completed',
-                'rejected',
-                'cancelled'
-           )
-
+           AND status NOT IN ('completed', 'rejected', 'cancelled')
          ORDER BY start_time ASC"
-
     );
-
-
-    $stmt->execute([
-
-        $resourceId,
-
-        $bookingDate
-
-    ]);
-
+    $stmt->execute([$resourceId, $bookingDate]);
 
     $bookings = [];
 
-
-    foreach (
-        $stmt->fetchAll(
-            PDO::FETCH_ASSOC
-        ) as $row
-    ) {
-
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $bookings[] = [
-
             'block_start' => date('H:i', strtotime('-2 hours', strtotime((string)$row['start_time']))),
-
-            'start' =>
-                substr(
-                    (string)$row['start_time'],
-                    0,
-                    5
-                ),
-
-            'end' =>
-                substr(
-                    (string)$row['end_time'],
-                    0,
-                    5
-                ),
-
-            'start_label' =>
-                date(
-                    'g:i A',
-                    strtotime(
-                        $row['start_time']
-                    )
-                ),
-
-            'end_label' =>
-                date(
-                    'g:i A',
-                    strtotime(
-                        $row['end_time']
-                    )
-                ),
-
-            'status' =>
-                ucfirst(
-                    (string)$row['status']
-                )
-
+            'start'       => substr((string)$row['start_time'], 0, 5),
+            'end'         => substr((string)$row['end_time'], 0, 5),
+            'start_label' => date('g:i A', strtotime($row['start_time'])),
+            'end_label'   => date('g:i A', strtotime($row['end_time'])),
+            'status'      => ucfirst((string)$row['status'])
         ];
-
     }
-
 
     // Add parish events to the blocked schedules shown to the parishioner.
     $eventStmt = $pdo->prepare(
@@ -331,11 +216,11 @@ if (
     foreach ($eventStmt->fetchAll(PDO::FETCH_ASSOC) as $event) {
         $bookings[] = [
             'block_start' => substr((string)$event['start_time'], 0, 5),
-            'start' => substr((string)$event['start_time'], 0, 5),
-            'end' => substr((string)$event['end_time'], 0, 5),
+            'start'       => substr((string)$event['start_time'], 0, 5),
+            'end'         => substr((string)$event['end_time'], 0, 5),
             'start_label' => date('g:i A', strtotime($event['start_time'])),
-            'end_label' => date('g:i A', strtotime($event['end_time'])),
-            'status' => (string)($event['title'] ?: 'Parish Event')
+            'end_label'   => date('g:i A', strtotime($event['end_time'])),
+            'status'      => (string)($event['title'] ?: 'Parish Event')
         ];
     }
 
@@ -343,22 +228,15 @@ if (
     foreach (blessing_masses_for_date($pdo, $bookingDate) as $mass) {
         $bookings[] = [
             'block_start' => substr((string)$mass['start_time'], 0, 5),
-            'start' => substr((string)$mass['start_time'], 0, 5),
-            'end' => substr((string)$mass['end_time'], 0, 5),
+            'start'       => substr((string)$mass['start_time'], 0, 5),
+            'end'         => substr((string)$mass['end_time'], 0, 5),
             'start_label' => date('g:i A', strtotime($mass['start_time'])),
-            'end_label' => date('g:i A', strtotime($mass['end_time'])),
-            'status' => (string)($mass['title'] ?: 'Holy Mass')
+            'end_label'   => date('g:i A', strtotime($mass['end_time'])),
+            'status'      => (string)($mass['title'] ?: 'Holy Mass')
         ];
     }
 
-    echo json_encode([
-
-        'ok' => true,
-
-        'bookings' => $bookings
-
-    ]);
-
+    echo json_encode(['ok' => true, 'bookings' => $bookings]);
     exit;
 }
 
@@ -380,78 +258,24 @@ if (
 |--------------------------------------------------------------------------
 */
 
-if (
-    $_SERVER['REQUEST_METHOD']
-    === 'POST'
-) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     verify_csrf();
 
+    $action = $_POST['action'] ?? '';
 
-    $action =
-        $_POST['action']
-        ?? '';
+    if ($action === 'book') {
 
+        $resourceId = (int)($_POST['resource_id'] ?? 0);
 
-    if (
-        $action === 'book'
-    ) {
+        $celebrationType = resource_clean_text((string)($_POST['celebration_type'] ?? ''), 150);
+        $requestorName   = resource_clean_text((string)($_POST['requestor_name'] ?? ''), 150);
 
-        $resourceId =
-            (int)(
-                $_POST['resource_id']
-                ?? 0
-            );
-
-
-        $celebrationType =
-            resource_clean_text(
-                (string)($_POST['celebration_type'] ?? ''),
-                150
-            );
-
-
-        $requestorName =
-            resource_clean_text(
-                (string)($_POST['requestor_name'] ?? ''),
-                150
-            );
-
-
-        $contactNumber =
-            trim(
-                $_POST['contact_number']
-                ?? ''
-            );
-
-
-        $emailAddress =
-            trim(
-                $_POST['email_address']
-                ?? ''
-            );
-
-
-        $bookingDate =
-            trim(
-                $_POST['booking_date']
-                ?? ''
-            );
-
-
-        $startTime =
-            trim(
-                $_POST['start_time']
-                ?? ''
-            );
-
-
-        $endTime =
-            trim(
-                $_POST['end_time']
-                ?? ''
-            );
-
+        $contactNumber = trim($_POST['contact_number'] ?? '');
+        $emailAddress  = trim($_POST['email_address'] ?? '');
+        $bookingDate   = trim($_POST['booking_date'] ?? '');
+        $startTime     = trim($_POST['start_time'] ?? '');
+        $endTime       = trim($_POST['end_time'] ?? '');
 
         /*
          * Resource reservation fee is fixed at ₱1,000.
@@ -459,10 +283,7 @@ if (
          */
         $amount = '1000.00';
 
-
-        $paymentMethod =
-            'online';
-
+        $paymentMethod = 'online';
 
         /*
         |--------------------------------------------------------------------------
@@ -470,272 +291,130 @@ if (
         |--------------------------------------------------------------------------
         */
 
-        $resourceStmt =
-            $pdo->prepare(
-
-                "SELECT *
-
-                 FROM resources
-
-                 WHERE id = ?
-
-                   AND is_deleted = 0
-
-                 LIMIT 1"
-
-            );
-
-
-        $resourceStmt->execute([
-
-            $resourceId
-
-        ]);
-
-
-        $resource =
-            $resourceStmt->fetch(
-                PDO::FETCH_ASSOC
-            );
-
+        $resourceStmt = $pdo->prepare(
+            "SELECT *
+             FROM resources
+             WHERE id = ?
+               AND is_deleted = 0
+             LIMIT 1"
+        );
+        $resourceStmt->execute([$resourceId]);
+        $resource = $resourceStmt->fetch(PDO::FETCH_ASSOC);
 
         try {
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | VALIDATE RESOURCE
-            |--------------------------------------------------------------------------
-            */
-
+            // VALIDATE RESOURCE
             if (!$resource) {
-
-                throw new Exception(
-                    'This resource is no longer available.'
-                );
-
+                throw new Exception('This resource is no longer available.');
             }
 
+            // ADMIN DEACTIVATED RESOURCE
+            if ($resource['status'] !== 'available') {
+                throw new Exception('This resource is currently unavailable for booking.');
+            }
+
+            // VALIDATE INFORMATION
+            if ($celebrationType === '') {
+                throw new Exception('Type of celebration is required.');
+            }
+
+            if (!resource_valid_plain_text($celebrationType)) {
+                throw new Exception('Type of celebration contains unsupported special characters.');
+            }
+
+            if ($requestorName === '') {
+                throw new Exception('Requestor name is required.');
+            }
+
+            if (!resource_valid_person_name($requestorName)) {
+                throw new Exception('Requestor name may contain letters and spaces only.');
+            }
+
+            if ($contactNumber === '') {
+                throw new Exception('Contact number is required.');
+            }
+
+            if (!preg_match('/^\d{11}$/', $contactNumber)) {
+                throw new Exception('Contact number must contain exactly 11 digits.');
+            }
+
+            if ($emailAddress !== '' && !filter_var($emailAddress, FILTER_VALIDATE_EMAIL)) {
+                throw new Exception('Please enter a valid email address.');
+            }
+
+            // Chairs and tables: whole numbers only, 0 to 1,000.
+            $chairQuantity = resource_valid_quantity($_POST['chair_quantity'] ?? '0', 'Number of chairs');
+            $tableQuantity = resource_valid_quantity($_POST['table_quantity'] ?? '0', 'Number of tables');
+
+            if ($bookingDate === '') {
+                throw new Exception('Booking date is required.');
+            }
+
+            if ($startTime === '' || $endTime === '') {
+                throw new Exception('Start time and end time are required.');
+            }
+
+            if (strtotime($bookingDate) < strtotime(date('Y-m-d'))) {
+                throw new Exception('You cannot book a resource for a past date.');
+            }
+
+            if ($bookingDate < date('Y-m-d', strtotime('+7 days'))) {
+                throw new Exception('Event hall/resource bookings must be booked at least 1 week in advance.');
+            }
+
+            $start = new DateTime($bookingDate . ' ' . $startTime);
+            $end   = new DateTime($bookingDate . ' ' . $endTime);
+
+            if ($end <= $start) {
+                throw new Exception('End time must be later than start time.');
+            }
+
+            // Reservations are only allowed within the parish's reservation window.
+            $openAt  = new DateTime($bookingDate . ' ' . RESOURCE_OPEN_TIME);
+            $closeAt = new DateTime($bookingDate . ' ' . RESOURCE_CLOSE_TIME);
+
+            if ($start < $openAt || $end > $closeAt) {
+                throw new Exception(
+                    'Resources can only be reserved from ' . $openAt->format('g:i A') .
+                    ' to ' . $closeAt->format('g:i A') . '. Please choose a time within this period.'
+                );
+            }
+
+            if ($amount === '' || !is_numeric($amount) || (float)$amount <= 0) {
+                throw new Exception('Please enter a valid payment amount.');
+            }
 
             /*
-            |--------------------------------------------------------------------------
-            | ADMIN DEACTIVATED RESOURCE
-            |--------------------------------------------------------------------------
-            */
-
-            if (
-                $resource['status']
-                !== 'available'
-            ) {
-
-                throw new Exception(
-                    'This resource is currently unavailable for booking.'
-                );
-
-            }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | VALIDATE INFORMATION
-            |--------------------------------------------------------------------------
-            */
-
-            if (
-                $celebrationType === ''
-            ) {
-
-                throw new Exception(
-                    'Type of celebration is required.'
-                );
-
-            }
-
-            if (
-                !resource_valid_plain_text($celebrationType)
-            ) {
-
-                throw new Exception(
-                    'Type of celebration contains unsupported special characters.'
-                );
-
-            }
-
-
-            if (
-                $requestorName === ''
-            ) {
-
-                throw new Exception(
-                    'Requestor name is required.'
-                );
-
-            }
-
-            if (
-                !resource_valid_person_name($requestorName)
-            ) {
-
-                throw new Exception(
-                    'Requestor name may contain letters and spaces only.'
-                );
-
-            }
-
-
-            if (
-                $contactNumber === ''
-            ) {
-
-                throw new Exception(
-                    'Contact number is required.'
-                );
-
-            }
-
-
-            if (
-                !preg_match(
-                    '/^\d{11}$/',
-                    $contactNumber
-                )
-            ) {
-
-                throw new Exception(
-                    'Contact number must contain exactly 11 digits.'
-                );
-
-            }
-
-
-            if (
-                $emailAddress !== '' &&
-                !filter_var(
-                    $emailAddress,
-                    FILTER_VALIDATE_EMAIL
-                )
-            ) {
-
-                throw new Exception(
-                    'Please enter a valid email address.'
-                );
-
-            }
-
-
-            if (
-                $bookingDate === ''
-            ) {
-
-                throw new Exception(
-                    'Booking date is required.'
-                );
-
-            }
-
-
-            if (
-                $startTime === '' ||
-                $endTime === ''
-            ) {
-
-                throw new Exception(
-                    'Start time and end time are required.'
-                );
-
-            }
-
-
-            if (
-                strtotime($bookingDate)
-                <
-                strtotime(
-                    date('Y-m-d')
-                )
-            ) {
-
-                throw new Exception(
-                    'You cannot book a resource for a past date.'
-                );
-
-            }
-
-            if (
-                $bookingDate < date('Y-m-d', strtotime('+7 days'))
-            ) {
-
-                throw new Exception(
-                    'Event hall/resource bookings must be booked at least 1 week in advance.'
-                );
-
-            }
-
-
-            $start =
-                new DateTime(
-                    $bookingDate
-                    . ' '
-                    . $startTime
-                );
-
-
-            $end =
-                new DateTime(
-                    $bookingDate
-                    . ' '
-                    . $endTime
-                );
-
-
-            if (
-                $end <= $start
-            ) {
-
-                throw new Exception(
-                    'End time must be later than start time.'
-                );
-
-            }
-
-
-            if (
-                $amount === '' ||
-                !is_numeric($amount) ||
-                (float)$amount <= 0
-            ) {
-
-                throw new Exception(
-                    'Please enter a valid payment amount.'
-                );
-
-            }
-
+             * ESTIMATED TOTAL HALL COST (saved to appointments.hall_total_amount)
+             * Computed on the server from the resource, duration, chairs and tables.
+             * The browser's displayed estimate is never trusted. The admin
+             * Appointments page reads this column to show the total, paid and
+             * remaining balance. Stored as NULL when the resource has no pricing rules.
+             */
+            $eventHours = ($end->getTimestamp() - $start->getTimestamp()) / 3600;
+            $hallTotal = resource_estimate_hall_total(
+                (string)$resource['name'],
+                $eventHours,
+                $chairQuantity,
+                $tableQuantity
+            );
+            $hallTotalToStore = $hallTotal > 0
+                ? number_format(max($hallTotal, (float)$amount), 2, '.', '')
+                : null;
 
             /*
             |--------------------------------------------------------------------------
             | NO DOUBLE BOOKING
             |--------------------------------------------------------------------------
-            |
-            | Example:
-            |
-            | Existing:
-            | October 18
-            | 8:00 AM - 9:00 AM
-            |
-            | Another user cannot choose:
-            | 8:00 AM - 9:00 AM
-            | 8:30 AM - 9:30 AM
-            | 7:30 AM - 8:30 AM
-            |
-            | until the old booking becomes:
-            | completed / rejected / cancelled
+            | An existing active booking blocks the same resource/date/time (plus
+            | 2-hour preparation) until it becomes completed / rejected / cancelled.
             |--------------------------------------------------------------------------
             */
 
             // Both halls/resources reserve a 2-hour preparation period before the event.
             $preparationStart = (clone $start)->modify('-2 hours');
             $blockedStartTime = $preparationStart->format('H:i:s');
-            $blockedEndTime = $end->format('H:i:s');
+            $blockedEndTime   = $end->format('H:i:s');
 
             // Block parish events that overlap either preparation or the actual event.
             $eventConflict = $pdo->prepare(
@@ -749,11 +428,8 @@ if (
                  ORDER BY start_time
                  LIMIT 1"
             );
-            $eventConflict->execute([
-                $bookingDate,
-                $blockedEndTime,
-                $blockedStartTime
-            ]);
+            $eventConflict->execute([$bookingDate, $blockedEndTime, $blockedStartTime]);
+
             if ($event = $eventConflict->fetch(PDO::FETCH_ASSOC)) {
                 throw new Exception(
                     'This schedule is unavailable because the preparation/event period overlaps the parish event "' .
@@ -786,10 +462,11 @@ if (
             $conflictStmt->execute([$resourceId, $bookingDate]);
 
             $existingBooking = null;
+
             foreach ($conflictStmt->fetchAll(PDO::FETCH_ASSOC) as $candidate) {
-                $existingStart = new DateTime($bookingDate . ' ' . $candidate['start_time']);
+                $existingStart     = new DateTime($bookingDate . ' ' . $candidate['start_time']);
                 $existingPrepStart = (clone $existingStart)->modify('-2 hours');
-                $existingEnd = new DateTime($bookingDate . ' ' . $candidate['end_time']);
+                $existingEnd       = new DateTime($bookingDate . ' ' . $candidate['end_time']);
 
                 if ($preparationStart < $existingEnd && $end > $existingPrepStart) {
                     $existingBooking = $candidate;
@@ -797,294 +474,112 @@ if (
                 }
             }
 
-
-            if (
-                $existingBooking
-            ) {
-
-                $busyFrom =
-                    date(
-                        'g:i A',
-                        strtotime(
-                            $existingBooking[
-                                'start_time'
-                            ]
-                        )
-                    );
-
-
-                $busyTo =
-                    date(
-                        'g:i A',
-                        strtotime(
-                            $existingBooking[
-                                'end_time'
-                            ]
-                        )
-                    );
-
+            if ($existingBooking) {
+                $busyFrom = date('g:i A', strtotime($existingBooking['start_time']));
+                $busyTo   = date('g:i A', strtotime($existingBooking['end_time']));
 
                 throw new Exception(
-
-                    'This resource is already booked on '
-
-                    . date(
-                        'F j, Y',
-                        strtotime(
-                            $bookingDate
-                        )
-                    )
-
-                    . ' from '
-
-                    . $busyFrom
-
-                    . ' to '
-
-                    . $busyTo
-
-                    . '. Please choose another available time.'
-
+                    'This resource is already booked on ' .
+                    date('F j, Y', strtotime($bookingDate)) .
+                    ' from ' . $busyFrom . ' to ' . $busyTo .
+                    '. Please choose another available time.'
                 );
-
             }
 
+            // REFERENCE NUMBER
+            $referenceNo = 'RB-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
 
-            /*
-            |--------------------------------------------------------------------------
-            | REFERENCE NUMBER
-            |--------------------------------------------------------------------------
-            */
-
-            $referenceNo =
-
-                'RB-'
-
-                . date('Ymd')
-
-                . '-'
-
-                . strtoupper(
-                    bin2hex(
-                        random_bytes(3)
-                    )
-                );
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | PAYMENT PROOF
-            |--------------------------------------------------------------------------
-            */
-
-            $receiptPath =
-                resource_booking_upload(
-
-                    $_FILES[
-                        'payment_proof'
-                    ] ?? [],
-
-                    $referenceNo
-
-                );
-
+            // PAYMENT PROOF
+            $receiptPath = resource_booking_upload($_FILES['payment_proof'] ?? [], $referenceNo);
 
             try {
 
-
                 $pdo->beginTransaction();
 
-
-                /*
-                |--------------------------------------------------------------------------
-                | CREATE APPOINTMENT
-                |--------------------------------------------------------------------------
-                */
-
-                $stmt =
-                    $pdo->prepare(
-
-                        "INSERT INTO appointments
-
-                        (
-                            reference_no,
-                            user_id,
-                            service_id,
-                            resource_id,
-                            requestor_name,
-                            contact_number,
-                            email_address,
-                            celebration_type,
-                            booking_amount,
-                            appointment_date,
-                            start_time,
-                            end_time,
-                            notes,
-                            status,
-                            payment_method,
-                            receipt_path,
-                            payment_status
-                        )
-
-                        VALUES
-                        (
-                            ?,
-                            ?,
-                            NULL,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            ?,
-                            'pending',
-                            ?,
-                            ?,
-                            'pending'
-                        )"
-
-                    );
-
+                // CREATE APPOINTMENT
+                $stmt = $pdo->prepare(
+                    "INSERT INTO appointments
+                    (
+                        reference_no,
+                        user_id,
+                        service_id,
+                        resource_id,
+                        requestor_name,
+                        contact_number,
+                        email_address,
+                        celebration_type,
+                        booking_amount,
+                        hall_total_amount,
+                        appointment_date,
+                        start_time,
+                        end_time,
+                        notes,
+                        status,
+                        payment_method,
+                        receipt_path,
+                        payment_status
+                    )
+                    VALUES
+                    (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 'pending')"
+                );
 
                 $stmt->execute([
-
                     $referenceNo,
-
                     $u['id'],
-
                     $resourceId,
-
                     $requestorName,
-
                     $contactNumber,
-
-                    $emailAddress !== ''
-                        ? $emailAddress
-                        : null,
-
+                    $emailAddress !== '' ? $emailAddress : null,
                     $celebrationType,
-
-                    number_format(
-                        (float)$amount,
-                        2,
-                        '.',
-                        ''
-                    ),
-
+                    number_format((float)$amount, 2, '.', ''),
+                    $hallTotalToStore,
                     $bookingDate,
-
-                    $start->format(
-                        'H:i:s'
-                    ),
-
-                    $end->format(
-                        'H:i:s'
-                    ),
-
-                    'Resource booking for '
-                    . $resource['name'],
-
+                    $start->format('H:i:s'),
+                    $end->format('H:i:s'),
+                    'Resource booking for ' . $resource['name'],
                     $paymentMethod,
-
                     $receiptPath
-
                 ]);
-
 
                 $createdBookingId = (int)$pdo->lastInsertId();
                 $_SESSION['resource_booking_success_id'] = $createdBookingId;
 
-
                 log_activity(
-
                     $pdo,
-
                     $u['id'],
-
                     'Booked resource',
-
-                    $resource['name']
-                    . ' - '
-                    . $referenceNo
-
+                    $resource['name'] . ' - ' . $referenceNo
                 );
-
 
                 $pdo->commit();
 
-
                 flash(
-
                     'success',
-
-                    'Resource booked successfully. '
-                    . 'Reference: '
-                    . $referenceNo
-                    . '. Your booking is now pending approval.'
-
+                    'Resource booked successfully. Reference: ' . $referenceNo .
+                    '. Your booking is now pending approval.'
                 );
 
+            } catch (Throwable $dbError) {
 
-            } catch (
-                Throwable $dbError
-            ) {
-
-
-                if (
-                    $pdo->inTransaction()
-                ) {
-
+                if ($pdo->inTransaction()) {
                     $pdo->rollBack();
-
                 }
 
+                $diskPath = dirname(__DIR__) . '/' . $receiptPath;
 
-                $diskPath =
-
-                    dirname(__DIR__)
-
-                    . '/'
-
-                    . $receiptPath;
-
-
-                if (
-                    is_file($diskPath)
-                ) {
-
-                    @unlink(
-                        $diskPath
-                    );
-
+                if (is_file($diskPath)) {
+                    @unlink($diskPath);
                 }
-
 
                 throw $dbError;
-
             }
 
+        } catch (Throwable $e) {
 
-        } catch (
-            Throwable $e
-        ) {
-
-            flash(
-
-                'error',
-
-                $e->getMessage()
-
-            );
-
+            flash('error', $e->getMessage());
         }
 
-
     } else {
-
 
         /*
         |--------------------------------------------------------------------------
@@ -1094,21 +589,10 @@ if (
         |--------------------------------------------------------------------------
         */
 
-        flash(
-
-            'error',
-
-            'You are not allowed to perform that resource action.'
-
-        );
-
+        flash('error', 'You are not allowed to perform that resource action.');
     }
 
-
-    redirect(
-        'resources.php'
-    );
-
+    redirect('resources.php');
 }
 
 
@@ -1116,102 +600,56 @@ if (
 |--------------------------------------------------------------------------
 | GET RESOURCES
 |--------------------------------------------------------------------------
-|
 | THIS IS THE ADMIN -> PARISHIONER CONNECTION.
-|
 | The admin resources.php uses the SAME "resources" table.
 |
-| Therefore:
-|
-| Admin adds       -> appears here
-| Admin edits      -> changes here
-| Admin deactivates-> unavailable here
-| Admin activates  -> available here
-| Admin deletes    -> disappears here
+| Admin adds        -> appears here
+| Admin edits       -> changes here
+| Admin deactivates -> unavailable here
+| Admin activates   -> available here
+| Admin deletes     -> disappears here
 |--------------------------------------------------------------------------
 */
 
-$rows =
-    $pdo->query(
-
-        "SELECT
-            r.*,
-
-            (
-                SELECT COUNT(*)
-
-                FROM appointments a
-
-                WHERE
-                    a.resource_id = r.id
-
-                    AND
-                    a.appointment_date = CURDATE()
-
-                    AND
-                    a.status = 'approved'
-
-            ) AS today_count
-
-         FROM resources r
-
-         WHERE r.is_deleted = 0
-
-         ORDER BY r.name ASC"
-
-    )->fetchAll(
-        PDO::FETCH_ASSOC
-    );
+$rows = $pdo->query(
+    "SELECT
+        r.*,
+        (
+            SELECT COUNT(*)
+            FROM appointments a
+            WHERE a.resource_id = r.id
+              AND a.appointment_date = CURDATE()
+              AND a.status = 'approved'
+        ) AS today_count
+     FROM resources r
+     WHERE r.is_deleted = 0
+     ORDER BY r.name ASC"
+)->fetchAll(PDO::FETCH_ASSOC);
 
 
 /*
 |--------------------------------------------------------------------------
 | PARISHIONER'S OWN BOOKINGS ONLY
 |--------------------------------------------------------------------------
-|
-| IMPORTANT:
-| Do NOT show everybody's resource bookings to parishioners.
+| IMPORTANT: Do NOT show everybody's resource bookings to parishioners.
 |--------------------------------------------------------------------------
 */
 
-$bookingStmt =
-    $pdo->prepare(
+$bookingStmt = $pdo->prepare(
+    "SELECT
+        a.*,
+        r.name AS resource_name
+     FROM appointments a
+     INNER JOIN resources r
+        ON r.id = a.resource_id
+     WHERE a.resource_id IS NOT NULL
+       AND a.service_id IS NULL
+       AND a.user_id = ?
+     ORDER BY a.created_at DESC"
+);
+$bookingStmt->execute([$u['id']]);
 
-        "SELECT
-            a.*,
-            r.name AS resource_name
-
-         FROM appointments a
-
-         INNER JOIN resources r
-            ON r.id = a.resource_id
-
-         WHERE
-            a.resource_id IS NOT NULL
-
-            AND
-            a.service_id IS NULL
-
-            AND
-            a.user_id = ?
-
-         ORDER BY
-            a.created_at DESC"
-
-    );
-
-
-$bookingStmt->execute([
-
-    $u['id']
-
-]);
-
-
-$resourceBookings =
-    $bookingStmt->fetchAll(
-        PDO::FETCH_ASSOC
-    );
+$resourceBookings = $bookingStmt->fetchAll(PDO::FETCH_ASSOC);
 
 
 /* ============================================================
@@ -1239,1191 +677,562 @@ if (!empty($_SESSION['resource_booking_success_id'])) {
          LIMIT 1"
     );
 
-    $submittedStmt->execute([
-        $submittedBookingId,
-        $u['id']
-    ]);
+    $submittedStmt->execute([$submittedBookingId, $u['id']]);
 
-    $submittedResourceBooking =
-        $submittedStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    $submittedResourceBooking = $submittedStmt->fetch(PDO::FETCH_ASSOC) ?: null;
 }
 
 
-$pageTitle =
-    'Resources';
-
-
-$eyebrow =
-    'Parish Facilities';
+$pageTitle = 'Resources';
+$eyebrow   = 'Parish Facilities';
 
 ?>
 <!doctype html>
-
 <html lang="en">
-
 <head>
-
 <meta charset="utf-8">
-
-<meta
-    name="viewport"
-    content="width=device-width,initial-scale=1"
->
-
-<title>
-    Resources | Smart Parish
-</title>
-
-<link
-    rel="stylesheet"
-    href="../assets/css/style.css?v=parishioner-resources-20261016"
->
-
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Resources | Smart Parish</title>
+<link rel="stylesheet" href="../assets/css/style.css?v=parishioner-resources-20261016">
 
 <style>
 
 :root {
-
     --ivory: #FFF9ED;
-
     --gold: #D4AF37;
-
     --soft: #E7CF82;
-
     --brown: #3B2A1F;
-
     --brown2: #5A4030;
-
     --cream: #F6E8C8;
-
     --white: #FFFEFA;
-
 }
-
 
 /* ============================================================
    BODY
    ============================================================ */
 
-body.modal-open {
-
-    overflow: hidden;
-
-}
-
+body.modal-open { overflow: hidden; }
 
 /* ============================================================
    RESOURCE CARDS
    ============================================================ */
 
 .parish-resource-card {
-
     position: relative;
-
     display: flex;
-
     flex-direction: column;
-
     min-height: 230px;
-
 }
 
-
-.parish-resource-card h2 {
-
-    margin-bottom: 8px;
-
-}
-
+.parish-resource-card h2 { margin-bottom: 8px; }
 
 .parish-resource-description {
-
     flex: 1;
-
     line-height: 1.65;
-
 }
-
 
 .resource-information {
-
     display: flex;
-
     align-items: center;
-
     gap: 10px;
-
     flex-wrap: wrap;
-
     margin-top: 14px;
-
     padding-top: 14px;
-
-    border-top:
-        1px solid
-        #F0DFA5;
-
+    border-top: 1px solid #F0DFA5;
 }
-
 
 .resource-capacity {
-
     color: var(--brown2);
-
     font-size: 13px;
-
 }
-
 
 .resource-card-actions {
-
     display: flex;
-
     gap: 8px;
-
     margin-top: 16px;
-
 }
-
 
 /* ============================================================
    STATUS
    ============================================================ */
 
 .resource-status {
-
     display: inline-flex;
-
     align-items: center;
-
     width: fit-content;
-
     margin-bottom: 8px;
-
     padding: 6px 10px;
-
     border-radius: 999px;
-
     font-size: 11px;
-
     font-weight: 800;
-
     text-transform: capitalize;
-
 }
-
 
 .resource-status.available {
-
     color: #256029;
-
     background: #EAF7EA;
-
-    border:
-        1px solid
-        #B8DDBB;
-
+    border: 1px solid #B8DDBB;
 }
-
 
 .resource-status.unavailable {
-
     color: #A13C34;
-
     background: #FCEBE9;
-
-    border:
-        1px solid
-        #F2C5C1;
-
+    border: 1px solid #F2C5C1;
 }
-
 
 /* ============================================================
    BOOK BUTTON
    ============================================================ */
 
 .resource-book-btn {
-
     width: 100%;
-
-    background:
-        var(--gold)
-        !important;
-
-    color:
-        var(--brown)
-        !important;
-
-    border-color:
-        var(--gold)
-        !important;
-
+    background: var(--gold) !important;
+    color: var(--brown) !important;
+    border-color: var(--gold) !important;
 }
-
 
 .resource-book-btn:disabled {
-
     cursor: not-allowed;
-
     opacity: .55;
-
-    background:
-        #E8E0D1
-        !important;
-
-    color:
-        #8B8174
-        !important;
-
-    border-color:
-        #D8CEBE
-        !important;
-
+    background: #E8E0D1 !important;
+    color: #8B8174 !important;
+    border-color: #D8CEBE !important;
 }
-
 
 /* ============================================================
    BOOKING MODAL
    ============================================================ */
 
 .booking-modal {
-
     position: fixed;
-
     inset: 0;
-
     z-index: 6000;
-
     display: none;
-
     align-items: center;
-
     justify-content: center;
-
     padding: 22px;
-
-    background:
-        rgba(
-            255,
-            254,
-            250,
-            .70
-        );
-
-    backdrop-filter:
-        blur(10px);
-
-    -webkit-backdrop-filter:
-        blur(10px);
-
+    background: rgba(255, 254, 250, .70);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
 }
 
-
-.booking-modal.open {
-
-    display: flex;
-
-}
-
+.booking-modal.open { display: flex; }
 
 .booking-modal-dialog {
-
-    width:
-        min(
-            760px,
-            calc(
-                100vw - 32px
-            )
-        );
-
-    max-height:
-        calc(
-            100dvh - 44px
-        );
-
+    width: min(760px, calc(100vw - 32px));
+    max-height: calc(100dvh - 44px);
     overflow-y: auto;
-
     padding: 28px;
-
-    background:
-        var(--white);
-
-    border:
-        1px solid
-        var(--soft);
-
+    background: var(--white);
+    border: 1px solid var(--soft);
     border-radius: 24px;
-
-    box-shadow:
-        0 28px 80px
-        rgba(
-            59,
-            42,
-            31,
-            .18
-        );
-
+    box-shadow: 0 28px 80px rgba(59, 42, 31, .18);
 }
-
 
 .booking-modal-head {
-
     display: flex;
-
     align-items: flex-start;
-
     justify-content: space-between;
-
     gap: 16px;
-
     margin-bottom: 18px;
-
 }
 
-
-.booking-modal-head h2 {
-
-    margin-bottom: 4px;
-
-}
-
+.booking-modal-head h2 { margin-bottom: 4px; }
 
 .resource-modal-close {
-
     flex: 0 0 40px;
-
     width: 40px;
-
     height: 40px;
-
     border: 0;
-
     border-radius: 50%;
-
-    background:
-        var(--cream);
-
-    color:
-        var(--brown);
-
+    background: var(--cream);
+    color: var(--brown);
     font-size: 24px;
-
     cursor: pointer;
-
 }
-
 
 /* ============================================================
    RESOURCE INFORMATION
    ============================================================ */
 
 .booking-resource-info {
-
     display: grid;
-
-    grid-template-columns:
-        minmax(0, 1fr)
-        auto;
-
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-
     gap: 24px;
-
     padding: 16px 18px;
-
     margin-bottom: 22px;
-
-    background:
-        linear-gradient(
-            135deg,
-            #FFFDF7 0%,
-            #FFF9ED 100%
-        );
-
-    border:
-        1px solid
-        #E4C96E;
-
+    background: linear-gradient(135deg, #FFFDF7 0%, #FFF9ED 100%);
+    border: 1px solid #E4C96E;
     border-radius: 14px;
-
 }
-
 
 .booking-resource-info small {
-
     display: block;
-
     margin-bottom: 4px;
-
     color: #8B7965;
-
     font-size: 11px;
-
 }
 
-
-.booking-resource-info strong {
-
-    color:
-        var(--brown);
-
-}
-
+.booking-resource-info strong { color: var(--brown); }
 
 /* ============================================================
    STEPS
    ============================================================ */
 
 .booking-steps {
-
     display: flex;
-
     align-items: center;
-
     margin-bottom: 25px;
-
     padding-bottom: 18px;
-
-    border-bottom:
-        1px solid
-        #EEE3CD;
-
+    border-bottom: 1px solid #EEE3CD;
     overflow-x: auto;
-
 }
-
 
 .booking-step {
-
     display: flex;
-
     align-items: center;
-
     gap: 10px;
-
     color: #7B6A57;
-
     font-size: 13px;
-
     white-space: nowrap;
-
 }
 
-
-.booking-step:not(:last-child) {
-
-    flex: 1;
-
-}
-
+.booking-step:not(:last-child) { flex: 1; }
 
 .booking-step:not(:last-child)::after {
-
     content: "";
-
     flex: 1;
-
     min-width: 25px;
-
     height: 1px;
-
     margin: 0 14px;
-
     background: #DDD0B8;
-
 }
-
 
 .step-number {
-
     flex: 0 0 34px;
-
     display: grid;
-
     place-items: center;
-
     width: 34px;
-
     height: 34px;
-
     border-radius: 50%;
-
     background: #F1EADF;
-
     font-weight: 800;
-
 }
-
 
 .booking-step.active {
-
-    color:
-        var(--brown);
-
+    color: var(--brown);
     font-weight: 800;
-
 }
 
-
-.booking-step.active
-.step-number {
-
-    background:
-        var(--brown);
-
+.booking-step.active .step-number {
+    background: var(--brown);
     color: #FFFFFF;
-
 }
 
-
-.booking-step.done
-.step-number {
-
-    background:
-        var(--gold);
-
-    color:
-        var(--brown);
-
+.booking-step.done .step-number {
+    background: var(--gold);
+    color: var(--brown);
 }
-
 
 /* ============================================================
    WIZARD
    ============================================================ */
 
-.wizard-panel {
-
-    display: none;
-
-}
-
-
-.wizard-panel.active {
-
-    display: block;
-
-}
-
+.wizard-panel { display: none; }
+.wizard-panel.active { display: block; }
 
 .wizard-panel h3 {
-
-    margin:
-        0
-        0
-        20px;
-
-    color:
-        var(--brown);
-
+    margin: 0 0 20px;
+    color: var(--brown);
 }
-
 
 .step-grid {
-
     display: grid;
-
-    grid-template-columns:
-        repeat(
-            2,
-            minmax(
-                0,
-                1fr
-            )
-        );
-
-    gap:
-        20px
-        16px;
-
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px 16px;
 }
 
-
-.full {
-
-    grid-column:
-        1 / -1;
-
-}
-
+.full { grid-column: 1 / -1; }
 
 /* ============================================================
    FORM FIELDS
    ============================================================ */
 
-.booking-field {
-
-    display: block;
-
-}
-
+.booking-field { display: block; }
 
 .booking-label-text {
-
     display: block;
-
     margin-bottom: 8px;
-
-    color:
-        var(--brown);
-
+    color: var(--brown);
     font-size: 14px;
-
     font-weight: 700;
-
 }
 
-
-.required-star {
-
-    color: #B94D46;
-
-}
-
+.required-star { color: #B94D46; }
 
 .booking-optional {
-
     color: #8B7D70;
-
     font-size: 12px;
-
     font-weight: 500;
-
 }
-
 
 .booking-field > input,
 .booking-field > select {
-
     display: block;
-
     box-sizing: border-box;
-
     width: 100%;
-
     height: 48px;
-
-    padding:
-        0
-        15px;
-
-    border:
-        1px solid
-        #DFC56F;
-
+    padding: 0 15px;
+    border: 1px solid #DFC56F;
     border-radius: 12px;
-
-    background:
-        var(--white);
-
-    color:
-        var(--brown);
-
+    background: var(--white);
+    color: var(--brown);
     font: inherit;
-
     outline: none;
-
 }
-
 
 .booking-field > input:focus,
 .booking-field > select:focus {
-
-    border-color:
-        var(--gold);
-
-    box-shadow:
-        0
-        0
-        0
-        3px
-        rgba(
-            212,
-            175,
-            55,
-            .14
-        );
-
+    border-color: var(--gold);
+    box-shadow: 0 0 0 3px rgba(212, 175, 55, .14);
 }
-
 
 /* ============================================================
    DURATION
    ============================================================ */
 
 .booking-duration-card {
-
     display: flex;
-
     align-items: center;
-
     justify-content: space-between;
-
     gap: 18px;
-
     padding: 15px 17px;
-
     margin-bottom: 14px;
-
-    border:
-        1px solid
-        var(--soft);
-
+    border: 1px solid var(--soft);
     border-radius: 13px;
-
-    background:
-        var(--ivory);
-
+    background: var(--ivory);
 }
-
 
 .duration-label {
-
     display: block;
-
     margin-bottom: 3px;
-
-    color:
-        var(--brown);
-
+    color: var(--brown);
     font-size: 14px;
-
     font-weight: 800;
-
 }
-
 
 .booking-duration-card small {
-
     color: #827567;
-
     font-size: 12px;
-
 }
-
 
 .booking-duration-card > strong {
-
     flex: 0 0 auto;
-
     padding: 8px 13px;
-
-    border:
-        1px solid
-        #DFC56F;
-
+    border: 1px solid #DFC56F;
     border-radius: 10px;
-
-    background:
-        var(--white);
-
+    background: var(--white);
     color: #755719;
-
 }
-
 
 /* ============================================================
    BOOKED TIMES
    ============================================================ */
 
 .booked-date-panel {
-
     margin-top: 14px;
-
     padding: 15px 16px;
-
-    border:
-        1px solid
-        var(--soft);
-
+    border: 1px solid var(--soft);
     border-radius: 14px;
-
-    background:
-        var(--ivory);
-
+    background: var(--ivory);
 }
-
 
 .booked-date-panel > strong {
-
     display: block;
-
     margin-bottom: 10px;
-
 }
-
 
 .booked-date-chips {
-
     display: flex;
-
     flex-wrap: wrap;
-
     gap: 8px;
-
     margin-bottom: 10px;
-
 }
-
 
 .booked-time-chip {
-
     display: inline-flex;
-
-    padding:
-        7px
-        11px;
-
-    border:
-        1px solid
-        var(--soft);
-
+    padding: 7px 11px;
+    border: 1px solid var(--soft);
     border-radius: 999px;
-
     background: #FFF5D8;
-
     color: #755719;
-
     font-size: 11px;
-
     font-weight: 800;
-
 }
-
 
 .booking-overlap-warning {
-
     margin-top: 12px;
-
     padding: 12px 14px;
-
-    border:
-        1px solid
-        #F1C8C3;
-
+    border: 1px solid #F1C8C3;
     border-radius: 12px;
-
     background: #FFF0EF;
-
     color: #A13C34;
-
     font-size: 12px;
-
 }
-
 
 /* ============================================================
    PAYMENT
    ============================================================ */
 
 .online-payment-card {
-
-    grid-column:
-        1 / -1;
-
+    grid-column: 1 / -1;
     padding: 20px;
-
-    border:
-        1px solid
-        var(--soft);
-
+    border: 1px solid var(--soft);
     border-radius: 16px;
-
-    background:
-        linear-gradient(
-            180deg,
-            #FFFDF8,
-            var(--ivory)
-        );
-
+    background: linear-gradient(180deg, #FFFDF8, var(--ivory));
     text-align: center;
-
 }
 
-
-.online-payment-card h4 {
-
-    margin:
-        0
-        0
-        6px;
-
-}
-
+.online-payment-card h4 { margin: 0 0 6px; }
 
 .payment-subtext {
-
     color: #766B5F;
-
     font-size: 13px;
-
 }
-
 
 .online-payment-account {
-
     display: flex;
-
     justify-content: center;
-
     gap: 24px;
-
     flex-wrap: wrap;
-
     margin: 15px 0;
-
 }
-
 
 .gcash-qr-wrapper {
-
     display: flex;
-
     justify-content: center;
-
     margin-top: 15px;
-
 }
-
 
 .gcash-qr-image {
-
     display: block;
-
-    width:
-        min(
-            230px,
-            70vw
-        );
-
+    width: min(230px, 70vw);
     max-height: 280px;
-
     padding: 10px;
-
     object-fit: contain;
-
-    background:
-        var(--white);
-
-    border:
-        1px solid
-        var(--soft);
-
+    background: var(--white);
+    border: 1px solid var(--soft);
     border-radius: 16px;
-
 }
-
 
 .payment-not-configured {
-
     padding: 12px;
-
     background: #FFF4E8;
-
-    border:
-        1px solid
-        #EDC998;
-
+    border: 1px solid #EDC998;
     border-radius: 12px;
-
 }
-
 
 .payment-reminder {
-
     padding: 13px 15px;
-
     background: #FFF7DB;
-
-    border:
-        1px solid
-        var(--soft);
-
+    border: 1px solid var(--soft);
     border-radius: 13px;
-
     color: #755719;
-
     font-size: 13px;
-
     line-height: 1.5;
-
 }
-
 
 /* ============================================================
    PAYMENT UPLOAD
    ============================================================ */
 
 .upload-box {
-
     display: block;
-
     padding: 20px;
-
-    border:
-        2px dashed
-        var(--soft);
-
+    border: 2px dashed var(--soft);
     border-radius: 16px;
-
-    background:
-        var(--ivory);
-
+    background: var(--ivory);
 }
-
 
 .payment-upload-box {
-
     display: grid;
-
-    grid-template-columns:
-        minmax(0,1fr)
-        auto;
-
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-
     gap: 16px;
-
 }
-
 
 .payment-upload-copy strong {
-
     display: block;
-
     margin-bottom: 5px;
-
 }
-
 
 .payment-upload-copy small {
-
     color: #766B5F;
-
     font-size: 12px;
-
 }
 
-
-.payment-upload-control input {
-
-    max-width: 100%;
-
-}
-
+.payment-upload-control input { max-width: 100%; }
 
 .proof-preview {
-
     display: none;
-
-    grid-column:
-        1 / -1;
-
+    grid-column: 1 / -1;
     margin-top: 12px;
-
 }
-
 
 .proof-preview img {
-
     display: block;
-
     max-width: 100%;
-
     max-height: 230px;
-
     margin: auto;
-
     border-radius: 12px;
-
 }
-
 
 /* ============================================================
    ADDITIONAL TIME
    ============================================================ */
 
 .additional-time-reminder {
-
     display: flex;
-
     align-items: flex-start;
-
     gap: 12px;
-
     margin-top: 20px;
-
     padding: 15px 16px;
-
     background: #FFF5D8;
-
-    border:
-        1px solid
-        var(--soft);
-
+    border: 1px solid var(--soft);
     border-radius: 14px;
-
 }
-
 
 .additional-time-reminder-icon {
-
     flex: 0 0 28px;
-
     display: grid;
-
     place-items: center;
-
     width: 28px;
-
     height: 28px;
-
-    background:
-        var(--gold);
-
+    background: var(--gold);
     border-radius: 50%;
-
     font-weight: 900;
-
 }
-
 
 .additional-time-reminder p {
-
     margin: 4px 0 0;
-
     color: #755719;
-
     font-size: 12px;
-
     line-height: 1.55;
-
 }
-
 
 /* ============================================================
    ACTIONS
    ============================================================ */
 
 .wizard-actions {
-
     display: flex;
-
     justify-content: flex-end;
-
     gap: 10px;
-
     margin-top: 26px;
-
     padding-top: 18px;
-
-    border-top:
-        1px solid
-        #F0E7D6;
-
+    border-top: 1px solid #F0E7D6;
 }
-
 
 /* ============================================================
    POST-SUBMISSION SUCCESS + BOOKING SUMMARY
@@ -2475,8 +1284,9 @@ body.modal-open {
     font-size: 26px;
     line-height: 1;
     cursor: pointer;
-    box-shadow: 0 2px 8px rgba(59,42,31,.10);
+    box-shadow: 0 2px 8px rgba(59, 42, 31, .10);
 }
+
 .resource-success-close:hover,
 .resource-success-close:focus-visible {
     background: #F6E8C8;
@@ -2685,188 +1495,95 @@ body.modal-open {
    ============================================================ */
 
 .resource-bookings-section {
-
     margin-top: 34px;
-
     padding-bottom: 35px;
-
 }
-
 
 .resource-bookings-header {
-
     display: flex;
-
     align-items: flex-end;
-
     justify-content: space-between;
-
     gap: 15px;
-
     margin-bottom: 16px;
-
 }
-
 
 .resource-bookings-count {
-
-    padding:
-        7px
-        12px;
-
-    background:
-        var(--ivory);
-
-    border:
-        1px solid
-        var(--soft);
-
+    padding: 7px 12px;
+    background: var(--ivory);
+    border: 1px solid var(--soft);
     border-radius: 999px;
-
 }
-
 
 .resource-bookings-card {
-
     overflow: hidden;
-
-    background:
-        var(--white);
-
-    border:
-        1px solid
-        var(--soft);
-
+    background: var(--white);
+    border: 1px solid var(--soft);
     border-radius: 20px;
-
 }
 
-
-.resource-bookings-scroll {
-
-    overflow-x: auto;
-
-}
-
+.resource-bookings-scroll { overflow-x: auto; }
 
 .resource-bookings-table {
-
     width: 100%;
-
     min-width: 900px;
-
     border-collapse: collapse;
-
 }
-
 
 .resource-bookings-table th {
-
     padding: 12px 10px;
-
-    background:
-        var(--ivory);
-
+    background: var(--ivory);
     color: #755719;
-
     font-size: 11px;
-
     text-align: left;
-
     text-transform: uppercase;
-
 }
-
 
 .resource-bookings-table td {
-
     padding: 13px 10px;
-
-    border-top:
-        1px solid
-        #F0E4C5;
-
+    border-top: 1px solid #F0E4C5;
     vertical-align: top;
-
     font-size: 12px;
-
 }
-
 
 .status-pill {
-
     display: inline-flex;
-
-    padding:
-        6px
-        10px;
-
-    border:
-        1px solid
-        var(--soft);
-
+    padding: 6px 10px;
+    border: 1px solid var(--soft);
     border-radius: 999px;
-
     background: #FFF4CC;
-
     font-weight: 800;
-
     text-transform: capitalize;
-
 }
-
 
 .status-pill.approved {
-
     color: #256029;
-
     background: #EAF7EA;
-
     border-color: #B8DDBB;
-
 }
-
 
 .status-pill.rejected {
-
     color: #A13C34;
-
     background: #FCEBE9;
-
     border-color: #F2C5C1;
-
 }
-
 
 .status-pill.completed {
-
     color: #35557D;
-
     background: #EEF4FF;
-
     border-color: #C8D7EF;
-
 }
-
 
 .empty-bookings {
-
     padding: 40px 20px;
-
     color: #756B61;
-
     text-align: center;
-
 }
-
 
 /* ============================================================
    RESPONSIVE
    ============================================================ */
 
-@media (
-    max-width: 700px
-) {
+@media (max-width: 700px) {
 
     /* Mobile: keep the floating chat out of the Resource Booking modal. */
     body.modal-open .cw,
@@ -2878,85 +1595,30 @@ body.modal-open {
     }
 
     .booking-modal {
-
         align-items: flex-end;
-
         padding: 0;
-
     }
-
 
     .booking-modal-dialog {
-
         width: 100%;
-
         max-height: 94dvh;
-
-        padding:
-            20px
-            16px;
-
-        border-radius:
-            24px
-            24px
-            0
-            0;
-
+        padding: 20px 16px;
+        border-radius: 24px 24px 0 0;
     }
 
+    .step-grid { grid-template-columns: 1fr; }
 
-    .step-grid {
+    .full { grid-column: auto; }
 
-        grid-template-columns:
-            1fr;
+    .booking-resource-info { grid-template-columns: 1fr; }
 
-    }
+    .wizard-actions { flex-direction: column-reverse; }
 
+    .wizard-actions .btn { width: 100%; }
 
-    .full {
+    .payment-upload-box { grid-template-columns: 1fr; }
 
-        grid-column: auto;
-
-    }
-
-
-    .booking-resource-info {
-
-        grid-template-columns:
-            1fr;
-
-    }
-
-
-    .wizard-actions {
-
-        flex-direction:
-            column-reverse;
-
-    }
-
-
-    .wizard-actions .btn {
-
-        width: 100%;
-
-    }
-
-
-    .payment-upload-box {
-
-        grid-template-columns:
-            1fr;
-
-    }
-
-
-    .proof-preview {
-
-        grid-column: auto;
-
-    }
-
+    .proof-preview { grid-column: auto; }
 
     #viewResourceBookingSummary { display: inline-flex; justify-content: center; }
 
@@ -2979,9 +1641,7 @@ body.modal-open {
         padding: 34px 24px;
     }
 
-    .resource-success-panel {
-        border-right: 0;
-    }
+    .resource-success-panel { border-right: 0; }
 
     .resource-success-check {
         width: 72px;
@@ -2990,13 +1650,9 @@ body.modal-open {
         font-size: 38px;
     }
 
-    .resource-success-panel h2 {
-        font-size: 34px;
-    }
+    .resource-success-panel h2 { font-size: 34px; }
 
-    .resource-success-copy {
-        font-size: 15px;
-    }
+    .resource-success-copy { font-size: 15px; }
 
     .resource-summary-panel {
         display: none;
@@ -3004,22 +1660,14 @@ body.modal-open {
         overflow-y: auto;
     }
 
-    .resource-success-dialog.show-summary .resource-success-panel {
-        display: none;
-    }
+    .resource-success-dialog.show-summary .resource-success-panel { display: none; }
 
-    .resource-success-dialog.show-summary .resource-summary-panel {
-        display: block;
-    }
+    .resource-success-dialog.show-summary .resource-summary-panel { display: block; }
 
     .resource-summary-back,
-    .resource-summary-reference {
-        display: block;
-    }
+    .resource-summary-reference { display: block; }
 
-    .resource-summary-panel h2 {
-        font-size: 34px;
-    }
+    .resource-summary-panel h2 { font-size: 34px; }
 
     .resource-summary-grid {
         grid-template-columns: 1fr;
@@ -3027,58 +1675,24 @@ body.modal-open {
     }
 
     .resource-bookings-header {
-
-        align-items:
-            flex-start;
-
-        flex-direction:
-            column;
-
+        align-items: flex-start;
+        flex-direction: column;
     }
 
+    .booking-step { font-size: 12px; }
 
-    .booking-step {
-
-        font-size: 12px;
-
-    }
-
-
-    .booking-step:not(:last-child)::after {
-
-        margin:
-            0
-            7px;
-
-    }
-
+    .booking-step:not(:last-child)::after { margin: 0 7px; }
 }
 
+@media (max-width: 430px) {
 
-@media (
-    max-width: 430px
-) {
-
-    .booking-step span:last-child {
-
-        display: none;
-
-    }
-
+    .booking-step span:last-child { display: none; }
 
     .booking-duration-card {
-
-        align-items:
-            flex-start;
-
-        flex-direction:
-            column;
-
+        align-items: flex-start;
+        flex-direction: column;
     }
-
 }
-
-
 
 /* ============================================================
    WIZARD NEXT BUTTON VALIDITY STATE
@@ -3094,14 +1708,8 @@ body.modal-open {
 }
 
 .wizard-actions .btn[data-next]:not(:disabled) {
-    transition:
-        opacity .18s ease,
-        filter .18s ease,
-        box-shadow .18s ease,
-        transform .18s ease;
+    transition: opacity .18s ease, filter .18s ease, box-shadow .18s ease, transform .18s ease;
 }
-
-
 
 /* ============================================================
    RESOURCE BOOKING CONFIRMATION MODAL
@@ -3119,9 +1727,7 @@ body.modal-open {
     backdrop-filter: blur(3px);
 }
 
-.resource-confirm-modal.open {
-    display: flex;
-}
+.resource-confirm-modal.open { display: flex; }
 
 .resource-confirm-dialog {
     width: min(720px, 100%);
@@ -3141,9 +1747,7 @@ body.modal-open {
     margin-bottom: 6px;
 }
 
-.resource-confirm-dialog h2 {
-    margin: 0 0 8px;
-}
+.resource-confirm-dialog h2 { margin: 0 0 8px; }
 
 .resource-confirm-intro {
     margin: 0 0 20px;
@@ -3168,13 +1772,9 @@ body.modal-open {
     border-bottom: 1px solid #ead7ae;
 }
 
-.resource-confirm-row:last-child {
-    border-bottom: 0;
-}
+.resource-confirm-row:last-child { border-bottom: 0; }
 
-.resource-confirm-row span {
-    color: #755f48;
-}
+.resource-confirm-row span { color: #755f48; }
 
 .resource-confirm-row strong {
     text-align: right;
@@ -3196,9 +1796,7 @@ body.modal-open {
 }
 
 @media (max-width: 620px) {
-    .resource-confirm-modal {
-        padding: 12px;
-    }
+    .resource-confirm-modal { padding: 12px; }
 
     .resource-confirm-dialog {
         padding: 20px 16px;
@@ -3210,21 +1808,15 @@ body.modal-open {
         gap: 4px;
     }
 
-    .resource-confirm-row strong {
-        text-align: left;
-    }
+    .resource-confirm-row strong { text-align: left; }
 
     .resource-confirm-actions {
         display: grid;
         grid-template-columns: 1fr 1fr;
     }
 
-    .resource-confirm-actions .btn {
-        width: 100%;
-    }
+    .resource-confirm-actions .btn { width: 100%; }
 }
-
-
 
 #bookingAmount[readonly] {
     background: #f8f1e4;
@@ -3232,8 +1824,6 @@ body.modal-open {
     font-weight: 800;
     cursor: not-allowed;
 }
-
-
 
 /* ============================================================
    STEP 3 PAYMENT SUMMARY
@@ -3273,9 +1863,7 @@ body.modal-open {
     text-align: right;
 }
 
-.resource-payment-summary-details {
-    padding: 12px 18px 0;
-}
+.resource-payment-summary-details { padding: 12px 18px 0; }
 
 .resource-payment-summary-details > div,
 .resource-charge-row,
@@ -3289,26 +1877,18 @@ body.modal-open {
 
 .resource-payment-summary-details span,
 .resource-charge-row span,
-.resource-payment-breakdown span {
-    color: #6f5943;
-}
+.resource-payment-breakdown span { color: #6f5943; }
 
-.resource-charge-list {
-    padding: 8px 18px 12px;
-}
+.resource-charge-list { padding: 8px 18px 12px; }
 
 .resource-charge-row {
     padding: 7px 0;
     border-bottom: 1px dashed #ead9b7;
 }
 
-.resource-charge-row:last-child {
-    border-bottom: 0;
-}
+.resource-charge-row:last-child { border-bottom: 0; }
 
-.resource-charge-row strong {
-    white-space: nowrap;
-}
+.resource-charge-row strong { white-space: nowrap; }
 
 .resource-payment-total {
     margin: 0 18px;
@@ -3318,9 +1898,7 @@ body.modal-open {
     font-weight: 800;
 }
 
-.resource-payment-total strong {
-    font-size: 1.15rem;
-}
+.resource-payment-total strong { font-size: 1.15rem; }
 
 .resource-payment-breakdown {
     display: grid;
@@ -3328,9 +1906,7 @@ body.modal-open {
     padding: 10px 18px;
 }
 
-.resource-payment-breakdown > div {
-    padding: 9px 0;
-}
+.resource-payment-breakdown > div { padding: 9px 0; }
 
 .resource-payment-breakdown small {
     display: block;
@@ -3338,9 +1914,7 @@ body.modal-open {
     margin-top: 2px;
 }
 
-.resource-payment-breakdown strong {
-    white-space: nowrap;
-}
+.resource-payment-breakdown strong { white-space: nowrap; }
 
 .resource-payment-summary-note {
     margin: 0 18px 18px;
@@ -3357,1201 +1931,472 @@ body.modal-open {
     .resource-payment-summary-details > div,
     .resource-charge-row,
     .resource-payment-total,
-    .resource-payment-breakdown > div {
-        gap: 8px;
-    }
+    .resource-payment-breakdown > div { gap: 8px; }
 
-    .resource-payment-summary-head {
-        align-items: flex-start;
-    }
+    .resource-payment-summary-head { align-items: flex-start; }
 }
 
+/* ============================================================
+   ELDER-FRIENDLY TIME SELECTION
+   Big text, big tap targets, clear arrow, plain-language hint.
+============================================================ */
+.time-window-note {
+    padding: 14px 16px;
+    border: 1px solid #E7CF82;
+    border-radius: 14px;
+    background: #FFF5D8;
+    color: #5A4030;
+    font-size: 15px;
+    line-height: 1.55;
+}
+
+.time-window-note strong { color: #3B2A1F; }
+
+.time-field .booking-label-text { font-size: 17px; }
+
+.booking-field.time-field > select {
+    height: 62px;
+    padding: 0 52px 0 18px;
+    border: 2px solid #D4AF37;
+    border-radius: 14px;
+    font-size: 21px;
+    font-weight: 700;
+    color: #3B2A1F;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+    background: #FFFEFA url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='%233B2A1F' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>") no-repeat right 16px center;
+}
+
+.booking-field.time-field > select:focus {
+    border-color: #B8901A;
+    box-shadow: 0 0 0 4px rgba(212, 175, 55, .28);
+}
+
+.booking-field.time-field > select option {
+    font-size: 20px;
+    padding: 10px;
+}
+
+.booking-duration-card > strong { font-size: 17px; }
+
+@media (max-width: 700px) {
+    .booking-field.time-field > select {
+        height: 64px;
+        font-size: 22px;
+    }
+}
 </style>
 
 </head>
 
-
 <body>
-
 
 <div class="shell">
 
-
-<?php
-
-include 'includes/sidebar.php';
-
-?>
-
+<?php include 'includes/sidebar.php'; ?>
 
 <main class="main">
 
-
-<?php
-
-include 'includes/header.php';
-
-?>
-
+<?php include 'includes/header.php'; ?>
 
 <!-- ============================================================
      FLASH MESSAGES
      ============================================================ -->
 
-<?php if (
-    ($m = flash('success')) &&
-    !$submittedResourceBooking
-): ?>
-
-
-<div class="notice">
-
-    <?= e($m) ?>
-
-</div>
-
-
+<?php if (($m = flash('success')) && !$submittedResourceBooking): ?>
+<div class="notice"><?= e($m) ?></div>
 <?php endif; ?>
 
-
-<?php if (
-    $m = flash('error')
-): ?>
-
-
-<div class="notice error">
-
-    <?= e($m) ?>
-
-</div>
-
-
+<?php if ($m = flash('error')): ?>
+<div class="notice error"><?= e($m) ?></div>
 <?php endif; ?>
-
 
 
 <!-- ============================================================
      RESOURCES
      ============================================================ -->
 
-<section
-    class="parish-resources"
-    data-live-scope
->
-
+<section class="parish-resources" data-live-scope>
 
 <div class="live-filter-bar">
 
-
-    <label
-        class="
-            field
-            live-search-field
-        "
-    >
-
+    <label class="field live-search-field">
         Search resources
-
-
         <input
-
             class="search"
-
             type="search"
-
             data-live-search
-
-            placeholder="
-                Search available parish resources...
-            "
-
+            placeholder="Search available parish resources..."
         >
-
     </label>
 
+    <button type="button" class="btn light" data-live-clear>Clear</button>
 
-    <button
-
-        type="button"
-
-        class="btn light"
-
-        data-live-clear
-
-    >
-
-        Clear
-
-    </button>
-
-
-    <span
-        class="live-filter-meta"
-        data-live-count
-    ></span>
-
+    <span class="live-filter-meta" data-live-count></span>
 
 </div>
 
+<div class="grid three" data-live-list>
 
-
-<div
-    class="grid three"
-    data-live-list
->
-
-
-<div
-    class="card live-empty"
-    data-live-empty
-    hidden
->
-
+<div class="card live-empty" data-live-empty hidden>
     No resources match your search.
-
 </div>
-
-
 
 <?php if (!$rows): ?>
-
-
 <div class="card">
-
-    <p class="muted">
-
-        No parish resources are currently available.
-
-    </p>
-
+    <p class="muted">No parish resources are currently available.</p>
 </div>
-
-
 <?php endif; ?>
 
+<?php foreach ($rows as $r): ?>
 
-
-<?php foreach (
-    $rows as $r
-): ?>
-
-
-<?php
-
-$isAvailable =
-    $r['status']
-    === 'available';
-
-?>
-
+<?php $isAvailable = $r['status'] === 'available'; ?>
 
 <article
-
-    class="
-        card
-        parish-resource-card
-    "
-
+    class="card parish-resource-card"
     data-live-item
-
-    data-search="<?=
-        e(
-            strtolower(
-                $r['name']
-                . ' '
-                . (
-                    $r['description']
-                    ?? ''
-                )
-                . ' '
-                . $r['status']
-            )
-        )
-    ?>"
-
+    data-search="<?= e(strtolower($r['name'] . ' ' . ($r['description'] ?? '') . ' ' . $r['status'])) ?>"
 >
 
-
-<div
-    class="
-        resource-status
-        <?= $isAvailable
-            ? 'available'
-            : 'unavailable'
-        ?>
-    "
->
-
-    <?= $isAvailable
-        ? 'Available'
-        : 'Unavailable'
-    ?>
-
+<div class="resource-status <?= $isAvailable ? 'available' : 'unavailable' ?>">
+    <?= $isAvailable ? 'Available' : 'Unavailable' ?>
 </div>
 
+<h2><?= e($r['name']) ?></h2>
 
-<h2>
-
-    <?= e(
-        $r['name']
-    ) ?>
-
-</h2>
-
-
-<p
-    class="
-        muted
-        parish-resource-description
-    "
->
-
-    <?=
-        e(
-            $r['description']
-            ?: 'No description provided.'
-        )
-    ?>
-
+<p class="muted parish-resource-description">
+    <?= e($r['description'] ?: 'No description provided.') ?>
 </p>
 
-
 <div class="resource-information">
-
-
-<span class="resource-capacity">
-
-    Capacity
-
-    <strong>
-
-        <?= (int)$r['capacity'] ?>
-
-    </strong>
-
-    people
-
-</span>
-
-
+    <span class="resource-capacity">
+        Capacity <strong><?= (int)$r['capacity'] ?></strong> people
+    </span>
 </div>
 
-
-<div
-    class="
-        actions
-        resource-card-actions
-    "
->
-
+<div class="actions resource-card-actions">
 
 <button
-
     type="button"
-
-    class="
-        btn
-        small
-        resource-book-btn
-    "
-
-    data-id="<?=
-        (int)$r['id']
-    ?>"
-
-    data-name="<?=
-        e(
-            $r['name']
-        )
-    ?>"
-
-    data-capacity="<?=
-        (int)$r['capacity']
-    ?>"
-
-    <?= !$isAvailable
-        ? 'disabled'
-        : ''
-    ?>
-
+    class="btn small resource-book-btn"
+    data-id="<?= (int)$r['id'] ?>"
+    data-name="<?= e($r['name']) ?>"
+    data-capacity="<?= (int)$r['capacity'] ?>"
+    <?= !$isAvailable ? 'disabled' : '' ?>
 >
-
-    <?= $isAvailable
-        ? 'Book'
-        : 'Unavailable'
-    ?>
-
+    <?= $isAvailable ? 'Book' : 'Unavailable' ?>
 </button>
 
-
 </div>
-
 
 </article>
 
-
 <?php endforeach; ?>
-
 
 </div>
 
-
 </section>
-
 
 
 <!-- ============================================================
      BOOK RESOURCE MODAL
      ============================================================ -->
 
-<div
-    class="booking-modal"
-    id="bookingModal"
-    aria-hidden="true"
->
-
+<div class="booking-modal" id="bookingModal" aria-hidden="true">
 
 <div class="booking-modal-dialog">
 
-
 <div class="booking-modal-head">
 
-
 <div>
-
-    <div class="eyebrow">
-
-        Resource Booking
-
-    </div>
-
-
-    <h2>
-
-        Book Resource
-
-    </h2>
-
-
-    <p
-        class="muted"
-        id="bookingResourceName"
-    >
-
-        Select a resource
-
-    </p>
-
+    <div class="eyebrow">Resource Booking</div>
+    <h2>Book Resource</h2>
+    <p class="muted" id="bookingResourceName">Select a resource</p>
 </div>
 
-
-<button
-
-    type="button"
-
-    class="resource-modal-close"
-
-    data-close-booking
-
-    aria-label="Close"
-
->
-
-    ×
-
-</button>
-
+<button type="button" class="resource-modal-close" data-close-booking aria-label="Close">×</button>
 
 </div>
-
 
 
 <div class="booking-resource-info">
 
+<div>
+    <small>Resource</small>
+    <strong id="bookingResourceDisplay">—</strong>
+</div>
 
 <div>
-
-    <small>
-        Resource
-    </small>
-
-    <strong
-        id="bookingResourceDisplay"
-    >
-        —
-    </strong>
-
+    <small>Maximum Capacity</small>
+    <strong id="bookingCapacityDisplay">—</strong>
 </div>
 
-
-<div>
-
-    <small>
-        Maximum Capacity
-    </small>
-
-    <strong
-        id="bookingCapacityDisplay"
-    >
-        —
-    </strong>
-
 </div>
-
-
-</div>
-
 
 
 <!-- STEPS -->
 
 <div class="booking-steps">
 
+<div class="booking-step active" data-step-indicator="1">
+    <span class="step-number">1</span>
+    <span>Information</span>
+</div>
 
-<div
-    class="
-        booking-step
-        active
-    "
-    data-step-indicator="1"
->
+<div class="booking-step" data-step-indicator="2">
+    <span class="step-number">2</span>
+    <span>Schedule</span>
+</div>
 
-    <span class="step-number">
-        1
-    </span>
-
-    <span>
-        Information
-    </span>
+<div class="booking-step" data-step-indicator="3">
+    <span class="step-number">3</span>
+    <span>Payment</span>
+</div>
 
 </div>
 
 
-<div
-    class="booking-step"
-    data-step-indicator="2"
->
-
-    <span class="step-number">
-        2
-    </span>
-
-    <span>
-        Schedule
-    </span>
-
-</div>
-
-
-<div
-    class="booking-step"
-    data-step-indicator="3"
->
-
-    <span class="step-number">
-        3
-    </span>
-
-    <span>
-        Payment
-    </span>
-
-</div>
-
-
-</div>
-
-
-
-<form
-
-    method="post"
-
-    enctype="multipart/form-data"
-
-    id="bookingForm"
-
->
-
+<form method="post" enctype="multipart/form-data" id="bookingForm">
 
 <?= csrf_field() ?>
 
-
-<input
-
-    type="hidden"
-
-    name="action"
-
-    value="book"
-
->
-
-
-<input
-
-    type="hidden"
-
-    name="resource_id"
-
-    id="bookingResourceId"
-
->
-
+<input type="hidden" name="action" value="book">
+<input type="hidden" name="resource_id" id="bookingResourceId">
 
 
 <!-- ========================================================
      STEP 1
      ======================================================== -->
 
-<section
-    class="
-        wizard-panel
-        active
-    "
-    data-step-panel="1"
->
+<section class="wizard-panel active" data-step-panel="1">
 
-
-<h3>
-    Booking Information
-</h3>
-
+<h3>Booking Information</h3>
 
 <div class="step-grid">
 
-
-<label
-    class="
-        field
-        full
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Type of Celebration
-
-    <span class="required-star">
-        *
+<label class="field full booking-field">
+    <span class="booking-label-text">
+        Type of Celebration
+        <span class="required-star">*</span>
     </span>
-
-</span>
-
-
-<input
-
-    type="text"
-
-    name="celebration_type"
-
-    id="celebrationType"
-
-    data-safe-text
-
-    required
-
-    maxlength="150"
-
-    placeholder="
-        e.g. Birthday, Anniversary, Meeting
-    "
-
->
-
+    <input
+        type="text"
+        name="celebration_type"
+        id="celebrationType"
+        data-safe-text
+        required
+        maxlength="150"
+        placeholder="e.g. Birthday, Anniversary, Meeting"
+    >
 </label>
 
-
-
-<label
-    class="
-        field
-        full
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Requestor's Name
-
-    <span class="required-star">
-        *
+<label class="field full booking-field">
+    <span class="booking-label-text">
+        Requestor's Name
+        <span class="required-star">*</span>
     </span>
-
-</span>
-
-
-<input
-
-    type="text"
-
-    name="requestor_name"
-
-    id="requestorName"
-
-    data-person-name
-
-    required
-
-    maxlength="150"
-
-    autocomplete="name"
-
-    value="<?=
-        e(
-            $u['full_name']
-            ?? ''
-        )
-    ?>"
-
-    placeholder="
-        Enter requestor's full name
-    "
-
->
-
+    <input
+        type="text"
+        name="requestor_name"
+        id="requestorName"
+        data-person-name
+        required
+        maxlength="150"
+        autocomplete="name"
+        value="<?= e($u['full_name'] ?? '') ?>"
+        placeholder="Enter requestor's full name"
+    >
 </label>
-
 
 <label class="field booking-field">
-
-<span class="booking-label-text">
-    Number of Chairs
-</span>
-
-<input
-    type="number"
-    name="chair_quantity"
-    id="chairQuantity"
-    min="0"
-    step="1"
-    value="0"
-    inputmode="numeric"
->
-
-<small>
-    ₱10 per chair. Enter 0 if no chairs are needed.
-</small>
-
+    <span class="booking-label-text">Number of Chairs</span>
+    <input
+        type="number"
+        name="chair_quantity"
+        id="chairQuantity"
+        min="0" max="1000" step="1" value="0" inputmode="numeric" pattern="[0-9]*"
+    >
+    <small>₱10 per chair. Enter 0 if no chairs are needed. Whole numbers only, maximum 1,000.</small>
 </label>
-
 
 <label class="field booking-field">
-
-<span class="booking-label-text">
-    Number of Tables
-</span>
-
-<input
-    type="number"
-    name="table_quantity"
-    id="tableQuantity"
-    min="0"
-    step="1"
-    value="0"
-    inputmode="numeric"
->
-
-<small>
-    ₱50 per table. Enter 0 if no tables are needed.
-</small>
-
+    <span class="booking-label-text">Number of Tables</span>
+    <input
+        type="number"
+        name="table_quantity"
+        id="tableQuantity"
+        min="0" max="1000" step="1" value="0" inputmode="numeric" pattern="[0-9]*"
+    >
+    <small>₱50 per table. Enter 0 if no tables are needed. Whole numbers only, maximum 1,000.</small>
 </label>
 
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Contact Number
-
-    <span class="required-star">
-        *
+<label class="field booking-field">
+    <span class="booking-label-text">
+        Contact Number
+        <span class="required-star">*</span>
     </span>
-
-</span>
-
-
-<input
-
-    type="tel"
-
-    name="contact_number"
-
-    id="contactNumber"
-
-    required
-
-    inputmode="numeric"
-
-    minlength="11"
-
-    maxlength="11"
-
-    pattern="[0-9]{11}"
-
-    placeholder="09123456789"
-
->
-
+    <input
+        type="tel"
+        name="contact_number"
+        id="contactNumber"
+        required
+        inputmode="numeric"
+        minlength="11"
+        maxlength="11"
+        pattern="[0-9]{11}"
+        placeholder="09123456789"
+    >
 </label>
 
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Email Address
-
-    <span class="booking-optional">
-
-        (Optional)
-
+<label class="field booking-field">
+    <span class="booking-label-text">
+        Email Address
+        <span class="booking-optional">(Optional)</span>
     </span>
-
-</span>
-
-
-<input
-
-    type="email"
-
-    name="email_address"
-
-    maxlength="190"
-
-    autocomplete="email"
-
-    value="<?=
-        e(
-            $u['email']
-            ?? ''
-        )
-    ?>"
-
-    placeholder="
-        example@email.com
-    "
-
->
-
+    <input
+        type="email"
+        name="email_address"
+        maxlength="190"
+        autocomplete="email"
+        value="<?= e($u['email'] ?? '') ?>"
+        placeholder="example@email.com"
+    >
 </label>
-
 
 </div>
-
-
 
 <div class="wizard-actions">
-
-
-<button
-
-    type="button"
-
-    class="btn light"
-
-    data-close-booking
-
->
-
-    Cancel
-
-</button>
-
-
-<button
-
-    type="button"
-
-    class="btn"
-
-    data-next="2"
-
->
-
-    Next: Schedule →
-
-</button>
-
-
+    <button type="button" class="btn light" data-close-booking>Cancel</button>
+    <button type="button" class="btn" data-next="2">Next: Schedule →</button>
 </div>
 
-
 </section>
-
 
 
 <!-- ========================================================
      STEP 2
      ======================================================== -->
 
-<section
-    class="wizard-panel"
-    data-step-panel="2"
->
+<section class="wizard-panel" data-step-panel="2">
 
-
-<h3>
-    Schedule
-</h3>
-
+<h3>Schedule</h3>
 
 <div class="step-grid">
 
-
-<label
-    class="
-        field
-        full
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Date to be Booked
-
-    <span class="required-star">
-        *
+<label class="field full booking-field">
+    <span class="booking-label-text">
+        Date to be Booked
+        <span class="required-star">*</span>
     </span>
-
-</span>
-
-
-<input
-
-    type="date"
-
-    name="booking_date"
-
-    id="bookingDate"
-
-    required
-
-    min="<?= date('Y-m-d', strtotime('+7 days')) ?>"
-
->
-
+    <input
+        type="date"
+        name="booking_date"
+        id="bookingDate"
+        required
+        min="<?= date('Y-m-d', strtotime('+7 days')) ?>"
+    >
 </label>
 
+<div class="time-window-note full">
+    <strong>Available reservation hours:</strong>
+    <?= htmlspecialchars($resourceOpenLabel, ENT_QUOTES, 'UTF-8') ?> to
+    <?= htmlspecialchars($resourceCloseLabel, ENT_QUOTES, 'UTF-8') ?> only.
+    Just tap each box below and pick a time from the list.
+</div>
 
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Start Time
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="time"
-
-    name="start_time"
-
-    id="startTime"
-
-    required
-
->
-
+<label class="field booking-field time-field">
+    <span class="booking-label-text">Start Time <span class="required-star">*</span></span>
+    <select name="start_time" id="startTime" required>
+        <option value="">Tap to choose start time</option>
+        <?php foreach (array_slice($resourceTimeSlots, 0, -1) as $slot): ?>
+            <option value="<?= htmlspecialchars($slot['value'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($slot['label'], ENT_QUOTES, 'UTF-8') ?></option>
+        <?php endforeach; ?>
+    </select>
 </label>
 
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    End Time
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="time"
-
-    name="end_time"
-
-    id="endTime"
-
-    required
-
->
-
+<label class="field booking-field time-field">
+    <span class="booking-label-text">End Time <span class="required-star">*</span></span>
+    <select name="end_time" id="endTime" required>
+        <option value="">Choose start time first</option>
+    </select>
 </label>
 
-
-
-<div
-    class="
-        booking-duration-card
-        full
-    "
->
-
+<div class="booking-duration-card full">
 
 <div>
+    <span class="duration-label">Hours Duration</span>
+    <small>Automatically calculated from the selected start and end time.</small>
+</div>
 
-    <span class="duration-label">
+<strong id="bookingDuration">—</strong>
 
-        Hours Duration
-
-    </span>
-
-    <small>
-
-        Automatically calculated from
-        the selected start and end time.
-
-    </small>
+</div>
 
 </div>
 
 
-<strong id="bookingDuration">
+<div class="booked-date-panel full" id="bookedDatePanel" hidden>
 
-    —
+<strong>Already booked on this date</strong>
 
-</strong>
-
-
-</div>
-
-
-</div>
-
-
-
-<div
-
-    class="
-        booked-date-panel
-        full
-    "
-
-    id="bookedDatePanel"
-
-    hidden
-
->
-
-
-<strong>
-
-    Already booked on this date
-
-</strong>
-
-
-<div
-
-    class="booked-date-chips"
-
-    id="bookedDateChips"
-
-></div>
-
+<div class="booked-date-chips" id="bookedDateChips"></div>
 
 <small>
-
-    You may choose another time as long
-    as it does not overlap any booked
-    time above.
-
+    You may choose another time as long as it does not overlap any booked time above.
 </small>
-
 
 </div>
 
 
-
-<div
-
-    class="
-        booking-overlap-warning
-        full
-    "
-
-    id="bookingOverlapWarning"
-
-    hidden
-
-></div>
-
+<div class="booking-overlap-warning full" id="bookingOverlapWarning" hidden></div>
 
 
 <div class="wizard-actions">
-
-
-<button
-
-    type="button"
-
-    class="btn light"
-
-    data-back="1"
-
->
-
-    ← Back
-
-</button>
-
-
-<button
-
-    type="button"
-
-    class="btn"
-
-    data-next="3"
-
->
-
-    Next: Payment →
-
-</button>
-
-
+    <button type="button" class="btn light" data-back="1">← Back</button>
+    <button type="button" class="btn" data-next="3">Next: Payment →</button>
 </div>
 
-
 </section>
-
 
 
 <!-- ========================================================
      STEP 3
      ======================================================== -->
 
-<section
-    class="wizard-panel"
-    data-step-panel="3"
->
+<section class="wizard-panel" data-step-panel="3">
 
-
-<h3>
-    Payment
-</h3>
-
+<h3>Payment</h3>
 
 <div class="step-grid">
 
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Reservation Fee
-
-    <span class="required-star">
-        *
+<label class="field booking-field">
+    <span class="booking-label-text">
+        Reservation Fee
+        <span class="required-star">*</span>
     </span>
-
-</span>
-
-
-<input
-
-    type="number"
-
-    name="booking_amount"
-
-    id="bookingAmount"
-
-    value="1000.00"
-
-    required
-
-    min="1000"
-
-    step="0.01"
-
-    readonly
-
-    aria-readonly="true"
-
->
-
+    <input
+        type="number"
+        name="booking_amount"
+        id="bookingAmount"
+        value="1000.00"
+        required
+        min="1000"
+        step="0.01"
+        readonly
+        aria-readonly="true"
+    >
 </label>
 
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Payment Option
-
-    <span class="required-star">
-        *
+<label class="field booking-field">
+    <span class="booking-label-text">
+        Payment Option
+        <span class="required-star">*</span>
     </span>
-
-</span>
-
-
-<select disabled>
-
-    <option selected>
-
-        Online Payment
-
-    </option>
-
-</select>
-
+    <select disabled>
+        <option selected>Online Payment</option>
+    </select>
 </label>
-
-
 
 
 <div class="resource-payment-summary full" id="resourcePaymentSummary">
@@ -4604,363 +2449,163 @@ $isAvailable =
 
 <div class="online-payment-card">
 
-
-<h4>
-
-    Online Payment – GCash
-
-</h4>
-
+<h4>Online Payment – GCash</h4>
 
 <p class="payment-subtext">
-
     The required reservation fee is automatically set to
     <strong>₱1,000.00</strong>. Pay this amount using the parish
     GCash account below.
-
 </p>
-
-
 
 <div class="online-payment-account">
 
-
 <span>
-
-    <small>
-        Account Name
-    </small>
-
+    <small>Account Name</small>
     <br>
-
-    <strong>
-
-        <?= e(
-            $paymentSettings[
-                'gcash_account_name'
-            ]
-            ?? 'Not configured'
-        ) ?>
-
-    </strong>
-
+    <strong><?= e($paymentSettings['gcash_account_name'] ?? 'Not configured') ?></strong>
 </span>
 
-
 <span>
-
-    <small>
-        GCash Number
-    </small>
-
+    <small>GCash Number</small>
     <br>
-
-    <strong>
-
-        <?= e(
-            $paymentSettings[
-                'gcash_number'
-            ]
-            ?? 'Not configured'
-        ) ?>
-
-    </strong>
-
+    <strong><?= e($paymentSettings['gcash_number'] ?? 'Not configured') ?></strong>
 </span>
-
 
 </div>
 
-
-
-<?php if (
-    !empty(
-        $paymentSettings[
-            'gcash_qr_path'
-        ]
-    )
-): ?>
-
+<?php if (!empty($paymentSettings['gcash_qr_path'])): ?>
 
 <div class="gcash-qr-wrapper">
-
-
-<img
-
-    src="../<?=
-        e(
-            $paymentSettings[
-                'gcash_qr_path'
-            ]
-        )
-    ?>"
-
-    alt="GCash QR Code"
-
-    class="gcash-qr-image"
-
->
-
-
+    <img
+        src="../<?= e($paymentSettings['gcash_qr_path']) ?>"
+        alt="GCash QR Code"
+        class="gcash-qr-image"
+    >
 </div>
-
 
 <?php else: ?>
 
-
 <div class="payment-not-configured">
-
     No GCash QR code has been uploaded yet.
-
 </div>
-
 
 <?php endif; ?>
 
-
 </div>
 
 
-
-<div
-    class="
-        payment-reminder
-        full
-    "
->
-
-<strong>
-
-    Payment reminder:
-
-</strong>
-
-Pay the first deposit through online payment
-and settle the remaining payment at the
-Parish Office. After paying, upload a clear
-screenshot or photo of the successful payment.
-
+<div class="payment-reminder full">
+    <strong>Payment reminder:</strong>
+    Pay the first deposit through online payment
+    and settle the remaining payment at the
+    Parish Office. After paying, upload a clear
+    screenshot or photo of the successful payment.
 </div>
 
 
-
-<label
-    class="
-        upload-box
-        full
-        payment-upload-box
-    "
->
-
+<label class="upload-box full payment-upload-box">
 
 <div class="payment-upload-copy">
-
-
-<strong>
-
-    Proof of Payment
-
-    <span class="required-star">
-        *
-    </span>
-
-</strong>
-
-
-<small>
-
-    JPG, JPEG, PNG or WEBP.
-    Maximum size: 5 MB.
-
-</small>
-
-
+    <strong>
+        Proof of Payment
+        <span class="required-star">*</span>
+    </strong>
+    <small>JPG, JPEG, PNG or WEBP. Maximum size: 5 MB.</small>
 </div>
-
 
 <div class="payment-upload-control">
-
-
-<input
-
-    type="file"
-
-    name="payment_proof"
-
-    id="paymentProof"
-
-    accept="
-        .jpg,
-        .jpeg,
-        .png,
-        .webp,
-        image/jpeg,
-        image/png,
-        image/webp
-    "
-
-    required
-
->
-
-
+    <input
+        type="file"
+        name="payment_proof"
+        id="paymentProof"
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+        required
+    >
 </div>
 
-
-
-<div
-    class="proof-preview"
-    id="proofPreview"
->
-
-
-<img
-
-    id="proofPreviewImage"
-
-    alt="Payment proof preview"
-
->
-
-
+<div class="proof-preview" id="proofPreview">
+    <img id="proofPreviewImage" alt="Payment proof preview">
 </div>
-
 
 </label>
 
-
 </div>
-
 
 
 <div class="additional-time-reminder">
 
-
-<div class="additional-time-reminder-icon">
-
-    !
-
-</div>
-
+<div class="additional-time-reminder-icon">!</div>
 
 <div>
-
-
-<strong>
-
-    Additional Time Reminder
-
-</strong>
-
-
-<p>
-
-    If you need to extend your reserved hours,
-    additional charges may apply. Please notify
-    or coordinate with the Parish Office first
-    for the additional time and corresponding
-    payment.
-
-</p>
-
-
+    <strong>Additional Time Reminder</strong>
+    <p>
+        If you need to extend your reserved hours, additional charges may apply.
+        Please contact the Parish Office first. The Parish Office will check that
+        the extra time is free and tell you the additional payment. Your booking
+        can only be extended if the extra time does not overlap a Mass, a parish
+        event, or another booking, and not later than the closing time.
+    </p>
 </div>
 
-
 </div>
-
 
 
 <div class="wizard-actions">
-
-
-<button
-
-    type="button"
-
-    class="btn light"
-
-    data-back="2"
-
->
-
-    ← Back
-
-</button>
-
-
-<button
-
-    type="submit"
-
-    class="btn"
-
->
-
-    Submit Booking
-
-</button>
-
-
+    <button type="button" class="btn light" data-back="2">← Back</button>
+    <button type="submit" class="btn">Submit Booking</button>
 </div>
-
 
 </section>
 
-
 </form>
 
-
 </div>
 
-
 </div>
-
-
 
 
 <!-- ============================================================
      RESOURCE BOOKING CONFIRMATION
      ============================================================ -->
 
-<div
-    class="resource-confirm-modal"
-    id="resourceConfirmModal"
-    aria-hidden="true"
->
+<div class="resource-confirm-modal" id="resourceConfirmModal" aria-hidden="true">
     <div
         class="resource-confirm-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="resourceConfirmTitle"
     >
-        <div class="resource-confirm-kicker">
-            Review Before Submitting
-        </div>
+        <div class="resource-confirm-kicker">Review Before Submitting</div>
 
-        <h2 id="resourceConfirmTitle">
-            Confirm Resource Booking
-        </h2>
+        <h2 id="resourceConfirmTitle">Confirm Resource Booking</h2>
 
         <p class="resource-confirm-intro">
-            Are you sure you want to submit this resource booking?
-            Please make sure the information, schedule and payment proof are correct.
+            Please review your booking details below before confirming.
         </p>
 
+        <div class="resource-confirm-summary" id="resourceConfirmSummary" aria-live="polite">
+            <div class="resource-confirm-row"><span>Resource</span><strong id="reviewResource">—</strong></div>
+            <div class="resource-confirm-row"><span>Type of Celebration</span><strong id="reviewCelebration">—</strong></div>
+            <div class="resource-confirm-row"><span>Requestor's Name</span><strong id="reviewRequestor">—</strong></div>
+            <div class="resource-confirm-row"><span>Contact Number</span><strong id="reviewContact">—</strong></div>
+            <div class="resource-confirm-row"><span>Email Address</span><strong id="reviewEmail">—</strong></div>
+            <div class="resource-confirm-row"><span>Chairs</span><strong id="reviewChairs">—</strong></div>
+            <div class="resource-confirm-row"><span>Tables</span><strong id="reviewTables">—</strong></div>
+            <div class="resource-confirm-row"><span>Booking Date</span><strong id="reviewDate">—</strong></div>
+            <div class="resource-confirm-row"><span>Schedule</span><strong id="reviewSchedule">—</strong></div>
+            <div class="resource-confirm-row"><span>Duration</span><strong id="reviewDuration">—</strong></div>
+            <div class="resource-confirm-row"><span>Reservation Fee (Pay Now)</span><strong>₱1,000.00</strong></div>
+            <div class="resource-confirm-row"><span>Estimated Total Hall Cost</span><strong id="reviewHallTotal">—</strong></div>
+            <div class="resource-confirm-row"><span>Estimated Remaining Balance</span><strong id="reviewBalance">—</strong></div>
+            <div class="resource-confirm-row"><span>Proof of Payment</span><strong id="reviewPaymentProof">—</strong></div>
+        </div>
+
         <div class="resource-confirm-actions">
-            <button
-                type="button"
-                class="btn light"
-                id="editResourceBooking"
-            >
+            <button type="button" class="btn light" id="editResourceBooking">
                 ← Edit Details
             </button>
 
-            <button
-                type="button"
-                class="btn"
-                id="confirmResourceBooking"
-            >
+            <button type="button" class="btn" id="confirmResourceBooking">
                 Confirm Booking
             </button>
         </div>
@@ -4983,6 +2628,11 @@ if ($summaryRemainder > 0) {
     $summaryDuration[] = $summaryRemainder . ' ' . ($summaryRemainder === 1 ? 'minute' : 'minutes');
 }
 $summaryDurationLabel = $summaryDuration ? implode(' ', $summaryDuration) : '—';
+
+$summaryReservationFee = (float)($submittedResourceBooking['booking_amount'] ?? 0);
+$summaryHallTotal = $submittedResourceBooking['hall_total_amount'] !== null
+    ? (float)$submittedResourceBooking['hall_total_amount']
+    : null;
 ?>
 
 <div class="resource-success-modal open" id="resourceSuccessModal" aria-hidden="false">
@@ -5088,12 +2738,22 @@ $summaryDurationLabel = $summaryDuration ? implode(' ', $summaryDuration) : '—
                 <div class="resource-summary-grid">
                     <div class="resource-summary-item">
                         <small>Amount Submitted</small>
-                        <strong>₱<?= number_format((float)($submittedResourceBooking['booking_amount'] ?? 0), 2) ?></strong>
+                        <strong>₱<?= number_format($summaryReservationFee, 2) ?></strong>
                     </div>
                     <div class="resource-summary-item">
                         <small>Payment Method</small>
                         <strong><?= e(ucfirst((string)($submittedResourceBooking['payment_method'] ?? 'online'))) ?></strong>
                     </div>
+                    <?php if ($summaryHallTotal !== null): ?>
+                    <div class="resource-summary-item">
+                        <small>Estimated Total Hall Cost</small>
+                        <strong>₱<?= number_format($summaryHallTotal, 2) ?></strong>
+                    </div>
+                    <div class="resource-summary-item">
+                        <small>Estimated Remaining Balance</small>
+                        <strong>₱<?= number_format(max(0, $summaryHallTotal - $summaryReservationFee), 2) ?></strong>
+                    </div>
+                    <?php endif; ?>
                     <div class="resource-summary-item">
                         <small>Payment Status</small>
                         <strong><?= e(ucfirst((string)($submittedResourceBooking['payment_status'] ?? 'pending'))) ?></strong>
@@ -5113,16 +2773,12 @@ $summaryDurationLabel = $summaryDuration ? implode(' ', $summaryDuration) : '—
 
 </main>
 
-
 </div>
-
 
 
 <script>
 
-
 (() => {
-
 
 /* ============================================================
    POST-SUBMISSION SUCCESS / SUMMARY
@@ -5147,12 +2803,9 @@ if (resourceSuccessModal) {
     resourceSuccessModal
         .querySelectorAll('[data-go-resource-appointments]')
         .forEach(button => {
-            button.addEventListener(
-                'click',
-                () => {
-                    window.location.href = 'my-appointments.php?view=resources';
-                }
-            );
+            button.addEventListener('click', () => {
+                window.location.href = 'my-appointments.php?view=resources';
+            });
         });
 
     resourceSuccessModal.querySelectorAll('[data-close-resource-success]').forEach(button => {
@@ -5188,87 +2841,20 @@ if (resourceSummaryBack && resourceSuccessDialog) {
    VARIABLES
    ============================================================ */
 
-const body =
-    document.body;
-
-
-const bookingModal =
-    document.getElementById(
-        'bookingModal'
-    );
-
-
-const bookingForm =
-    document.getElementById(
-        'bookingForm'
-    );
-
-
-const resourceBookingId =
-    document.getElementById(
-        'bookingResourceId'
-    );
-
-
-const resourceBookingName =
-    document.getElementById(
-        'bookingResourceName'
-    );
-
-
-const resourceBookingDisplay =
-    document.getElementById(
-        'bookingResourceDisplay'
-    );
-
-
-const resourceBookingCapacity =
-    document.getElementById(
-        'bookingCapacityDisplay'
-    );
-
-
-const bookingDate =
-    document.getElementById(
-        'bookingDate'
-    );
-
-
-const startInput =
-    document.getElementById(
-        'startTime'
-    );
-
-
-const endInput =
-    document.getElementById(
-        'endTime'
-    );
-
-
-const durationOutput =
-    document.getElementById(
-        'bookingDuration'
-    );
-
-
-const bookedDatePanel =
-    document.getElementById(
-        'bookedDatePanel'
-    );
-
-
-const bookedDateChips =
-    document.getElementById(
-        'bookedDateChips'
-    );
-
-
-const bookingOverlapWarning =
-    document.getElementById(
-        'bookingOverlapWarning'
-    );
-
+const body = document.body;
+const bookingModal = document.getElementById('bookingModal');
+const bookingForm = document.getElementById('bookingForm');
+const resourceBookingId = document.getElementById('bookingResourceId');
+const resourceBookingName = document.getElementById('bookingResourceName');
+const resourceBookingDisplay = document.getElementById('bookingResourceDisplay');
+const resourceBookingCapacity = document.getElementById('bookingCapacityDisplay');
+const bookingDate = document.getElementById('bookingDate');
+const startInput = document.getElementById('startTime');
+const endInput = document.getElementById('endTime');
+const durationOutput = document.getElementById('bookingDuration');
+const bookedDatePanel = document.getElementById('bookedDatePanel');
+const bookedDateChips = document.getElementById('bookedDateChips');
+const bookingOverlapWarning = document.getElementById('bookingOverlapWarning');
 
 let selectedDateBookings = [];
 let bookedTimesLoading = false;
@@ -5278,41 +2864,13 @@ let bookedTimesLoading = false;
    CONTACT NUMBER
    ============================================================ */
 
-const contactNumber =
-    document.getElementById(
-        'contactNumber'
-    );
+const contactNumber = document.getElementById('contactNumber');
 
-
-if (
-    contactNumber
-) {
-
-    contactNumber.addEventListener(
-
-        'input',
-
-        function () {
-
-            this.value =
-                this.value
-                    .replace(
-                        /\D/g,
-                        ''
-                    )
-                    .slice(
-                        0,
-                        11
-                    );
-
-            this.setCustomValidity(
-                ''
-            );
-
-        }
-
-    );
-
+if (contactNumber) {
+    contactNumber.addEventListener('input', function () {
+        this.value = this.value.replace(/\D/g, '').slice(0, 11);
+        this.setCustomValidity('');
+    });
 }
 
 
@@ -5320,69 +2878,19 @@ if (
    WIZARD
    ============================================================ */
 
-function setStep(
-    step
-) {
+function setStep(step) {
 
-    document
-        .querySelectorAll(
-            '[data-step-panel]'
-        )
-        .forEach(
-            panel => {
+    document.querySelectorAll('[data-step-panel]').forEach(panel => {
+        panel.classList.toggle('active', Number(panel.dataset.stepPanel) === step);
+    });
 
-                panel.classList.toggle(
-
-                    'active',
-
-                    Number(
-                        panel.dataset.stepPanel
-                    )
-                    === step
-
-                );
-
-            }
-        );
-
-
-    document
-        .querySelectorAll(
-            '[data-step-indicator]'
-        )
-        .forEach(
-            indicator => {
-
-                const number =
-                    Number(
-                        indicator.dataset
-                            .stepIndicator
-                    );
-
-
-                indicator.classList.toggle(
-
-                    'active',
-
-                    number === step
-
-                );
-
-
-                indicator.classList.toggle(
-
-                    'done',
-
-                    number < step
-
-                );
-
-            }
-        );
-
+    document.querySelectorAll('[data-step-indicator]').forEach(indicator => {
+        const number = Number(indicator.dataset.stepIndicator);
+        indicator.classList.toggle('active', number === step);
+        indicator.classList.toggle('done', number < step);
+    });
 
     updateNextButtons();
-
 }
 
 
@@ -5390,55 +2898,31 @@ function setStep(
    VALIDATION
    ============================================================ */
 
-function timeToMinutes(
-    value
-) {
+function timeToMinutes(value) {
 
     if (!value) {
         return null;
     }
 
+    const parts = String(value).split(':');
 
-    const parts =
-        String(value)
-            .split(':');
-
-
-    if (
-        parts.length < 2
-    ) {
-
+    if (parts.length < 2) {
         return null;
-
     }
 
-
-    return (
-
-        Number(parts[0])
-        * 60
-
-    ) + Number(parts[1]);
-
+    return (Number(parts[0]) * 60) + Number(parts[1]);
 }
-
 
 
 function panelIsReady(step) {
 
-    const panel =
-        document.querySelector(
-            `[data-step-panel="${step}"]`
-        );
+    const panel = document.querySelector(`[data-step-panel="${step}"]`);
 
     if (!panel) {
         return false;
     }
 
-    const fields =
-        panel.querySelectorAll(
-            'input, select, textarea'
-        );
+    const fields = panel.querySelectorAll('input, select, textarea');
 
     for (const field of fields) {
 
@@ -5457,25 +2941,14 @@ function panelIsReady(step) {
             return false;
         }
 
-        if (
-            !bookingDate.value ||
-            !startInput.value ||
-            !endInput.value
-        ) {
+        if (!bookingDate.value || !startInput.value || !endInput.value) {
             return false;
         }
 
-        const start =
-            timeToMinutes(startInput.value);
+        const start = timeToMinutes(startInput.value);
+        const end = timeToMinutes(endInput.value);
 
-        const end =
-            timeToMinutes(endInput.value);
-
-        if (
-            start === null ||
-            end === null ||
-            end <= start
-        ) {
+        if (start === null || end === null || end <= start) {
             return false;
         }
 
@@ -5490,164 +2963,71 @@ function panelIsReady(step) {
 
 function updateNextButtons() {
 
-    document
-        .querySelectorAll('[data-next]')
-        .forEach(button => {
+    document.querySelectorAll('[data-next]').forEach(button => {
 
-            const panel =
-                button.closest(
-                    '[data-step-panel]'
-                );
+        const panel = button.closest('[data-step-panel]');
 
-            if (!panel) {
-                return;
-            }
+        if (!panel) {
+            return;
+        }
 
-            const step =
-                Number(
-                    panel.dataset.stepPanel
-                );
+        const step = Number(panel.dataset.stepPanel);
+        const ready = panelIsReady(step);
 
-            const ready =
-                panelIsReady(step);
-
-            button.disabled =
-                !ready;
-
-            button.setAttribute(
-                'aria-disabled',
-                ready ? 'false' : 'true'
-            );
-
-            button.title =
-                ready
-                    ? ''
-                    : 'Complete the required fields and fix any schedule conflict before continuing.';
-        });
+        button.disabled = !ready;
+        button.setAttribute('aria-disabled', ready ? 'false' : 'true');
+        button.title = ready
+            ? ''
+            : 'Complete the required fields and fix any schedule conflict before continuing.';
+    });
 }
 
 
-function validatePanel(
-    step
-) {
+function validatePanel(step) {
 
-    const panel =
-        document.querySelector(
-
-            `[data-step-panel="${step}"]`
-
-        );
-
+    const panel = document.querySelector(`[data-step-panel="${step}"]`);
 
     if (!panel) {
-
         return false;
-
     }
 
+    endInput.setCustomValidity('');
 
-    endInput.setCustomValidity(
-        ''
-    );
+    const fields = panel.querySelectorAll('input, select, textarea');
 
+    for (const field of fields) {
 
-    const fields =
-        panel.querySelectorAll(
-
-            'input, select, textarea'
-
-        );
-
-
-    for (
-        const field
-        of fields
-    ) {
-
-        if (
-            field.disabled
-        ) {
-
+        if (field.disabled) {
             continue;
-
         }
 
-
-        if (
-            !field.checkValidity()
-        ) {
-
+        if (!field.checkValidity()) {
             field.reportValidity();
-
             return false;
-
         }
-
     }
 
+    if (step === 2 && startInput.value && endInput.value) {
 
-    if (
-        step === 2 &&
-        startInput.value &&
-        endInput.value
-    ) {
+        const start = timeToMinutes(startInput.value);
+        const end = timeToMinutes(endInput.value);
 
-        const start =
-            timeToMinutes(
-                startInput.value
-            );
-
-
-        const end =
-            timeToMinutes(
-                endInput.value
-            );
-
-
-        if (
-            end <= start
-        ) {
-
-            endInput.setCustomValidity(
-
-                'End time must be later than start time.'
-
-            );
-
-
+        if (end <= start) {
+            endInput.setCustomValidity('End time must be later than start time.');
             endInput.reportValidity();
-
-
             return false;
-
         }
 
-
-        if (
-            checkSelectedTimeOverlap()
-        ) {
-
-            bookingOverlapWarning
-                .scrollIntoView({
-
-                    behavior:
-                        'smooth',
-
-                    block:
-                        'nearest'
-
-                });
-
-
+        if (checkSelectedTimeOverlap()) {
+            bookingOverlapWarning.scrollIntoView({
+                behavior: 'smooth',
+                block: 'nearest'
+            });
             return false;
-
         }
-
     }
-
 
     return true;
-
 }
 
 
@@ -5657,90 +3037,32 @@ function validatePanel(
 
 function updateBookingDuration() {
 
+    const start = timeToMinutes(startInput.value);
+    const end = timeToMinutes(endInput.value);
 
-    const start =
-        timeToMinutes(
-            startInput.value
-        );
-
-
-    const end =
-        timeToMinutes(
-            endInput.value
-        );
-
-
-    if (
-        start === null ||
-        end === null ||
-        end <= start
-    ) {
-
-        durationOutput.textContent =
-            '—';
-
+    if (start === null || end === null || end <= start) {
+        durationOutput.textContent = '—';
         return;
-
     }
 
-
-    const totalMinutes =
-        end - start;
-
-
-    const hours =
-        Math.floor(
-            totalMinutes / 60
-        );
-
-
-    const minutes =
-        totalMinutes % 60;
-
+    const totalMinutes = end - start;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
 
     let label = '';
 
-
-    if (
-        hours > 0
-    ) {
-
-        label +=
-            hours
-            + (
-                hours === 1
-                    ? ' hour'
-                    : ' hours'
-            );
-
+    if (hours > 0) {
+        label += hours + (hours === 1 ? ' hour' : ' hours');
     }
 
-
-    if (
-        minutes > 0
-    ) {
-
+    if (minutes > 0) {
         if (label) {
-
             label += ' ';
-
         }
-
-
-        label +=
-            minutes
-            + (
-                minutes === 1
-                    ? ' minute'
-                    : ' minutes'
-            );
-
+        label += minutes + (minutes === 1 ? ' minute' : ' minutes');
     }
 
-
-    durationOutput.textContent =
-        label || '—';
-
+    durationOutput.textContent = label || '—';
 }
 
 
@@ -5750,94 +3072,38 @@ function updateBookingDuration() {
 
 function checkSelectedTimeOverlap() {
 
+    bookingOverlapWarning.hidden = true;
+    bookingOverlapWarning.textContent = '';
 
-    bookingOverlapWarning.hidden =
-        true;
-
-
-    bookingOverlapWarning.textContent =
-        '';
-
-
-    if (
-        !startInput.value ||
-        !endInput.value ||
-        !selectedDateBookings.length
-    ) {
-
+    if (!startInput.value || !endInput.value || !selectedDateBookings.length) {
         return false;
-
     }
 
-
-    const selectedStart =
-        timeToMinutes(
-            startInput.value
-        );
-
+    const selectedStart = timeToMinutes(startInput.value);
     const selectedBlockStart = selectedStart - 120;
+    const selectedEnd = timeToMinutes(endInput.value);
 
+    for (const booking of selectedDateBookings) {
 
-    const selectedEnd =
-        timeToMinutes(
-            endInput.value
-        );
+        const busyStart = timeToMinutes(booking.block_start || booking.start);
+        const busyEnd = timeToMinutes(booking.end);
 
-
-    for (
-        const booking
-        of selectedDateBookings
-    ) {
-
-        const busyStart =
-            timeToMinutes(
-                booking.block_start || booking.start
-            );
-
-
-        const busyEnd =
-            timeToMinutes(
-                booking.end
-            );
-
-
-        if (
-
-            selectedBlockStart < busyEnd
-
-            &&
-
-            selectedEnd > busyStart
-
-        ) {
-
+        if (selectedBlockStart < busyEnd && selectedEnd > busyStart) {
 
             bookingOverlapWarning.textContent =
-
                 'This event or its 2-hour preparation period overlaps a blocked schedule ('
-
                 + booking.start_label
-
                 + ' – '
-
                 + booking.end_label
-
                 + '). Please choose a different time.';
 
-
-            bookingOverlapWarning.hidden =
-                false;
-
+            bookingOverlapWarning.hidden = false;
 
             return true;
-
         }
-
     }
 
-
     return false;
-
 }
 
 
@@ -5850,170 +3116,69 @@ async function loadBookedTimesForDate() {
     bookedTimesLoading = true;
     updateNextButtons();
 
-
-    const date =
-        bookingDate.value;
-
-
-    const resourceId =
-        resourceBookingId.value;
-
+    const date = bookingDate.value;
+    const resourceId = resourceBookingId.value;
 
     selectedDateBookings = [];
+    bookedDateChips.innerHTML = '';
+    bookedDatePanel.hidden = true;
+    bookingOverlapWarning.hidden = true;
 
-
-    bookedDateChips.innerHTML =
-        '';
-
-
-    bookedDatePanel.hidden =
-        true;
-
-
-    bookingOverlapWarning.hidden =
-        true;
-
-
-    if (
-        !date ||
-        !resourceId
-    ) {
-
+    if (!date || !resourceId) {
         bookedTimesLoading = false;
         updateNextButtons();
         return;
-
     }
-
 
     try {
 
+        const query = new URLSearchParams({
+            ajax: 'booked_resource_times',
+            resource_id: resourceId,
+            date: date
+        });
 
-        const query =
-            new URLSearchParams({
+        const response = await fetch('resources.php?' + query.toString(), {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        });
 
-                ajax:
-                    'booked_resource_times',
+        const data = await response.json();
 
-                resource_id:
-                    resourceId,
-
-                date:
-                    date
-
-            });
-
-
-        const response =
-            await fetch(
-
-                'resources.php?'
-                + query.toString(),
-
-                {
-
-                    headers: {
-
-                        'X-Requested-With':
-                            'XMLHttpRequest'
-
-                    }
-
-                }
-
-            );
-
-
-        const data =
-            await response.json();
-
-
-        if (
-            !data.ok
-        ) {
-
+        if (!data.ok) {
             bookedTimesLoading = false;
             updateNextButtons();
             return;
-
         }
 
+        selectedDateBookings = Array.isArray(data.bookings) ? data.bookings : [];
 
-        selectedDateBookings =
-            Array.isArray(
-                data.bookings
-            )
-                ? data.bookings
-                : [];
-
-
-        if (
-            selectedDateBookings.length
-            === 0
-        ) {
-
+        if (selectedDateBookings.length === 0) {
             bookedTimesLoading = false;
             updateNextButtons();
             return;
-
         }
 
+        selectedDateBookings.forEach(booking => {
+            const chip = document.createElement('span');
+            chip.className = 'booked-time-chip';
+            chip.textContent = booking.start_label + ' – ' + booking.end_label;
+            bookedDateChips.appendChild(chip);
+        });
 
-        selectedDateBookings
-            .forEach(
-                booking => {
-
-
-                    const chip =
-                        document.createElement(
-                            'span'
-                        );
-
-
-                    chip.className =
-                        'booked-time-chip';
-
-
-                    chip.textContent =
-                        booking.start_label
-                        + ' – '
-                        + booking.end_label;
-
-
-                    bookedDateChips
-                        .appendChild(
-                            chip
-                        );
-
-                }
-            );
-
-
-        bookedDatePanel.hidden =
-            false;
-
+        bookedDatePanel.hidden = false;
 
         checkSelectedTimeOverlap();
 
         bookedTimesLoading = false;
         updateNextButtons();
 
+    } catch (error) {
 
-    } catch (
-        error
-    ) {
-
-
-        console.error(
-            'Unable to load booked times:',
-            error
-        );
+        console.error('Unable to load booked times:', error);
 
         bookedTimesLoading = false;
         updateNextButtons();
-
     }
-
 }
 
 
@@ -6021,32 +3186,18 @@ async function loadBookedTimesForDate() {
    OPEN BOOKING
    ============================================================ */
 
-function openBooking(
-    button
-) {
-
+function openBooking(button) {
 
     bookingForm.reset();
 
-    const bookingAmount =
-        document.getElementById(
-            'bookingAmount'
-        );
+    const bookingAmount = document.getElementById('bookingAmount');
 
     if (bookingAmount) {
-        bookingAmount.value =
-            '1000.00';
+        bookingAmount.value = '1000.00';
     }
 
-    const chairQuantityInput =
-        document.getElementById(
-            'chairQuantity'
-        );
-
-    const tableQuantityInput =
-        document.getElementById(
-            'tableQuantity'
-        );
+    const chairQuantityInput = document.getElementById('chairQuantity');
+    const tableQuantityInput = document.getElementById('tableQuantity');
 
     if (chairQuantityInput) {
         chairQuantityInput.value = '0';
@@ -6056,102 +3207,38 @@ function openBooking(
         tableQuantityInput.value = '0';
     }
 
-
     setStep(1);
 
+    resourceBookingId.value = button.dataset.id;
+    resourceBookingName.textContent = 'Booking: ' + button.dataset.name;
+    resourceBookingDisplay.textContent = button.dataset.name;
+    resourceBookingCapacity.textContent = button.dataset.capacity + ' people';
 
-    resourceBookingId.value =
-        button.dataset.id;
-
-
-    resourceBookingName.textContent =
-        'Booking: '
-        + button.dataset.name;
-
-
-    resourceBookingDisplay.textContent =
-        button.dataset.name;
-
-
-    resourceBookingCapacity.textContent =
-        button.dataset.capacity
-        + ' people';
-
-
-    if (
-        typeof updateResourcePaymentSummary
-        === 'function'
-    ) {
+    if (typeof updateResourcePaymentSummary === 'function') {
         updateResourcePaymentSummary();
     }
 
+    bookingDate.min = '<?= date('Y-m-d', strtotime('+7 days')) ?>';
 
-    bookingDate.min =
-        '<?= date('Y-m-d', strtotime('+7 days')) ?>';
-
-
-    selectedDateBookings =
-        [];
-
-
-    bookedDateChips.innerHTML =
-        '';
-
-
-    bookedDatePanel.hidden =
-        true;
-
-
-    bookingOverlapWarning.hidden =
-        true;
-
-
-    durationOutput.textContent =
-        '—';
+    selectedDateBookings = [];
+    bookedDateChips.innerHTML = '';
+    bookedDatePanel.hidden = true;
+    bookingOverlapWarning.hidden = true;
+    durationOutput.textContent = '—';
 
     bookedTimesLoading = false;
     updateNextButtons();
 
+    document.getElementById('proofPreview').style.display = 'none';
 
-    const proofPreview =
-        document.getElementById(
-            'proofPreview'
-        );
+    bookingModal.classList.add('open');
+    bookingModal.setAttribute('aria-hidden', 'false');
 
+    body.classList.add('modal-open');
 
-    proofPreview.style.display =
-        'none';
-
-
-    bookingModal.classList.add(
-        'open'
-    );
-
-
-    bookingModal.setAttribute(
-        'aria-hidden',
-        'false'
-    );
-
-
-    body.classList.add(
-        'modal-open'
-    );
-
-
-    setTimeout(
-        () => {
-
-            document
-                .getElementById(
-                    'celebrationType'
-                )
-                .focus();
-
-        },
-        60
-    );
-
+    setTimeout(() => {
+        document.getElementById('celebrationType').focus();
+    }, 60);
 }
 
 
@@ -6161,22 +3248,10 @@ function openBooking(
 
 function closeBooking() {
 
+    bookingModal.classList.remove('open');
+    bookingModal.setAttribute('aria-hidden', 'true');
 
-    bookingModal.classList.remove(
-        'open'
-    );
-
-
-    bookingModal.setAttribute(
-        'aria-hidden',
-        'true'
-    );
-
-
-    body.classList.remove(
-        'modal-open'
-    );
-
+    body.classList.remove('modal-open');
 }
 
 
@@ -6184,194 +3259,68 @@ function closeBooking() {
    BOOK BUTTONS
    ============================================================ */
 
-document
-    .querySelectorAll(
-        '.resource-book-btn'
-    )
-    .forEach(
-        button => {
+document.querySelectorAll('.resource-book-btn').forEach(button => {
 
-
-            if (
-                !button.disabled
-            ) {
-
-                button.addEventListener(
-
-                    'click',
-
-                    () => {
-
-                        openBooking(
-                            button
-                        );
-
-                    }
-
-                );
-
-            }
-
-        }
-    );
-
-
-document
-    .querySelectorAll(
-        '[data-close-booking]'
-    )
-    .forEach(
-        button => {
-
-            button.addEventListener(
-
-                'click',
-
-                closeBooking
-
-            );
-
-        }
-    );
-
-
-bookingModal.addEventListener(
-
-    'click',
-
-    event => {
-
-        if (
-            event.target
-            === bookingModal
-        ) {
-
-            closeBooking();
-
-        }
-
+    if (!button.disabled) {
+        button.addEventListener('click', () => {
+            openBooking(button);
+        });
     }
+});
 
-);
+document.querySelectorAll('[data-close-booking]').forEach(button => {
+    button.addEventListener('click', closeBooking);
+});
+
+bookingModal.addEventListener('click', event => {
+    if (event.target === bookingModal) {
+        closeBooking();
+    }
+});
 
 
 /* ============================================================
    NEXT / BACK
    ============================================================ */
 
-document
-    .querySelectorAll(
-        '[data-next]'
-    )
-    .forEach(
-        button => {
+document.querySelectorAll('[data-next]').forEach(button => {
 
+    button.addEventListener('click', () => {
 
-            button.addEventListener(
+        const current = Number(button.closest('[data-step-panel]').dataset.stepPanel);
 
-                'click',
-
-                () => {
-
-
-                    const current =
-                        Number(
-
-                            button
-                                .closest(
-                                    '[data-step-panel]'
-                                )
-                                .dataset
-                                .stepPanel
-
-                        );
-
-
-                    if (
-                        validatePanel(
-                            current
-                        )
-                    ) {
-
-                        setStep(
-
-                            Number(
-                                button.dataset.next
-                            )
-
-                        );
-
-                    }
-
-                }
-
-            );
-
+        if (validatePanel(current)) {
+            setStep(Number(button.dataset.next));
         }
-    );
+    });
+});
 
+document.querySelectorAll('[data-back]').forEach(button => {
 
-document
-    .querySelectorAll(
-        '[data-back]'
-    )
-    .forEach(
-        button => {
-
-
-            button.addEventListener(
-
-                'click',
-
-                () => {
-
-                    setStep(
-
-                        Number(
-                            button.dataset.back
-                        )
-
-                    );
-
-                }
-
-            );
-
-        }
-    );
-
+    button.addEventListener('click', () => {
+        setStep(Number(button.dataset.back));
+    });
+});
 
 
 /* ============================================================
    LIVE WIZARD VALIDATION
    ============================================================ */
 
-bookingForm.addEventListener(
-    'input',
-    () => {
-        updateNextButtons();
-    }
-);
+bookingForm.addEventListener('input', () => {
+    updateNextButtons();
+});
 
-bookingForm.addEventListener(
-    'change',
-    () => {
-        updateNextButtons();
-    }
-);
+bookingForm.addEventListener('change', () => {
+    updateNextButtons();
+});
 
 
 /* ============================================================
    DATE
    ============================================================ */
 
-bookingDate.addEventListener(
-
-    'change',
-
-    loadBookedTimesForDate
-
-);
+bookingDate.addEventListener('change', loadBookedTimesForDate);
 
 
 /* ============================================================
@@ -6380,253 +3329,96 @@ bookingDate.addEventListener(
 
 function timeChanged() {
 
-
-    endInput.setCustomValidity(
-        ''
-    );
-
+    endInput.setCustomValidity('');
 
     updateBookingDuration();
-
 
     checkSelectedTimeOverlap();
 
     updateNextButtons();
-
 }
 
-
-startInput.addEventListener(
-    'input',
-    timeChanged
-);
-
-
-startInput.addEventListener(
-    'change',
-    timeChanged
-);
-
-
-endInput.addEventListener(
-    'input',
-    timeChanged
-);
-
-
-endInput.addEventListener(
-    'change',
-    timeChanged
-);
+startInput.addEventListener('input', timeChanged);
+startInput.addEventListener('change', timeChanged);
+endInput.addEventListener('input', timeChanged);
+endInput.addEventListener('change', timeChanged);
 
 
 /* ============================================================
    PAYMENT PROOF PREVIEW
    ============================================================ */
 
-document
-    .getElementById(
-        'paymentProof'
-    )
-    .addEventListener(
+document.getElementById('paymentProof').addEventListener('change', function () {
 
-        'change',
+    const file = this.files && this.files[0];
+    const wrap = document.getElementById('proofPreview');
+    const image = document.getElementById('proofPreviewImage');
 
-        function () {
+    if (!file) {
+        wrap.style.display = 'none';
+        image.removeAttribute('src');
+        return;
+    }
 
+    if (file.size > 5 * 1024 * 1024) {
+        alert('Proof of payment must not exceed 5 MB.');
+        this.value = '';
+        wrap.style.display = 'none';
+        return;
+    }
 
-            const file =
-                this.files
-                && this.files[0];
+    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
 
+    if (!allowed.includes(file.type)) {
+        alert('Please upload JPG, JPEG, PNG, or WEBP only.');
+        this.value = '';
+        wrap.style.display = 'none';
+        return;
+    }
 
-            const wrap =
-                document.getElementById(
-                    'proofPreview'
-                );
+    const reader = new FileReader();
 
+    reader.onload = event => {
+        image.src = event.target.result;
+        wrap.style.display = 'block';
+    };
 
-            const image =
-                document.getElementById(
-                    'proofPreviewImage'
-                );
-
-
-            if (!file) {
-
-
-                wrap.style.display =
-                    'none';
-
-
-                image.removeAttribute(
-                    'src'
-                );
-
-
-                return;
-
-            }
-
-
-            if (
-                file.size
-                >
-                5 * 1024 * 1024
-            ) {
-
-
-                alert(
-                    'Proof of payment must not exceed 5 MB.'
-                );
-
-
-                this.value = '';
-
-
-                wrap.style.display =
-                    'none';
-
-
-                return;
-
-            }
-
-
-            const allowed = [
-
-                'image/jpeg',
-
-                'image/png',
-
-                'image/webp'
-
-            ];
-
-
-            if (
-                !allowed.includes(
-                    file.type
-                )
-            ) {
-
-
-                alert(
-                    'Please upload JPG, JPEG, PNG, or WEBP only.'
-                );
-
-
-                this.value = '';
-
-
-                wrap.style.display =
-                    'none';
-
-
-                return;
-
-            }
-
-
-            const reader =
-                new FileReader();
-
-
-            reader.onload =
-                event => {
-
-
-                    image.src =
-                        event.target.result;
-
-
-                    wrap.style.display =
-                        'block';
-
-                };
-
-
-            reader.readAsDataURL(
-                file
-            );
-
-        }
-
-    );
+    reader.readAsDataURL(file);
+});
 
 
 /* ============================================================
-   SUBMIT
+   PAYMENT SUMMARY (PREVIEW ONLY)
+   ------------------------------------------------------------
+   The amount saved in the database (appointments.hall_total_amount)
+   is recalculated on the server by resource_estimate_hall_total()
+   in config/resource_pricing.php. Keep both in sync when rates change.
    ============================================================ */
 
-
-const chairQuantity =
-    document.getElementById(
-        'chairQuantity'
-    );
-
-const tableQuantity =
-    document.getElementById(
-        'tableQuantity'
-    );
-
-const paymentSummaryResource =
-    document.getElementById(
-        'paymentSummaryResource'
-    );
-
-const paymentSummaryDuration =
-    document.getElementById(
-        'paymentSummaryDuration'
-    );
-
-const resourceChargeList =
-    document.getElementById(
-        'resourceChargeList'
-    );
-
-const estimatedHallTotal =
-    document.getElementById(
-        'estimatedHallTotal'
-    );
-
-const estimatedRemainingBalance =
-    document.getElementById(
-        'estimatedRemainingBalance'
-    );
+const chairQuantity = document.getElementById('chairQuantity');
+const tableQuantity = document.getElementById('tableQuantity');
+const paymentSummaryResource = document.getElementById('paymentSummaryResource');
+const paymentSummaryDuration = document.getElementById('paymentSummaryDuration');
+const resourceChargeList = document.getElementById('resourceChargeList');
+const estimatedHallTotal = document.getElementById('estimatedHallTotal');
+const estimatedRemainingBalance = document.getElementById('estimatedRemainingBalance');
 
 
 function resourceMoney(value) {
 
-    return '₱'
-        + Number(value || 0)
-            .toLocaleString(
-                'en-PH',
-                {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2
-                }
-            );
+    return '₱' + Number(value || 0).toLocaleString('en-PH', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
 }
 
 
 function resourceEventHours() {
 
-    const start =
-        timeToMinutes(
-            startInput.value
-        );
+    const start = timeToMinutes(startInput.value);
+    const end = timeToMinutes(endInput.value);
 
-    const end =
-        timeToMinutes(
-            endInput.value
-        );
-
-    if (
-        start === null
-        || end === null
-        || end <= start
-    ) {
+    if (start === null || end === null || end <= start) {
         return 0;
     }
 
@@ -6634,63 +3426,45 @@ function resourceEventHours() {
 }
 
 
+function escapeResourceSummary(value) {
+
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+
 function updateResourcePaymentSummary() {
 
-    if (
-        !resourceChargeList
-        || !estimatedHallTotal
-    ) {
+    if (!resourceChargeList || !estimatedHallTotal) {
         return;
     }
 
-    const resourceName =
-        resourceBookingDisplay
-            .textContent
-            .trim();
+    const resourceName = resourceBookingDisplay.textContent.trim();
+    const lowerName = resourceName.toLowerCase();
+    const eventHours = resourceEventHours();
 
-    const lowerName =
-        resourceName
-            .toLowerCase();
-
-    const eventHours =
-        resourceEventHours();
-
-    const chairs =
-        Math.max(
-            0,
-            parseInt(
-                chairQuantity?.value || '0',
-                10
-            ) || 0
-        );
-
-    const tables =
-        Math.max(
-            0,
-            parseInt(
-                tableQuantity?.value || '0',
-                10
-            ) || 0
-        );
+    const chairs = Math.max(0, Math.min(1000, parseInt(chairQuantity?.value || '0', 10) || 0));
+    const tables = Math.max(0, Math.min(1000, parseInt(tableQuantity?.value || '0', 10) || 0));
 
     const rows = [];
 
     let total = 0;
 
-
     if (
         lowerName.includes('4th')
+        || lowerName.includes('4f')
         || lowerName.includes('open hall')
     ) {
 
         const preparation = 300;
-        const hallUse =
-            eventHours * 1500;
+        const hallUse = eventHours * 1500;
         const soundSystem = 1500;
-        const chairCost =
-            chairs * 10;
-        const tableCost =
-            tables * 50;
+        const chairCost = chairs * 10;
+        const tableCost = tables * 50;
         const cleaning = 1000;
 
         rows.push(
@@ -6705,46 +3479,26 @@ function updateResourcePaymentSummary() {
             ['Cleaning Fee', cleaning]
         );
 
-        total =
-            preparation
-            + hallUse
-            + soundSystem
-            + chairCost
-            + tableCost
-            + cleaning;
+        total = preparation + hallUse + soundSystem + chairCost + tableCost + cleaning;
 
     } else if (
         lowerName.includes('2nd')
+        || lowerName.includes('2f')
         || lowerName.includes('social hall')
     ) {
 
         const preparation = 500;
         const baseHallUse = 5000;
-        const exceedingHours =
-            Math.max(
-                0,
-                Math.ceil(
-                    eventHours - 3
-                )
-            );
-        const exceedingCost =
-            exceedingHours * 1000;
+        const exceedingHours = Math.max(0, Math.ceil(eventHours - 3));
+        const exceedingCost = exceedingHours * 1000;
         const soundSystem = 1500;
-        const chairCost =
-            chairs * 10;
-        const tableCost =
-            tables * 50;
+        const chairCost = chairs * 10;
+        const tableCost = tables * 50;
         const cleaning = 1000;
 
         rows.push(
-            [
-                'Preparation (2 hours, without aircon)',
-                preparation
-            ],
-            [
-                'Hall use (up to 3 hours)',
-                baseHallUse
-            ]
+            ['Preparation (2 hours, without aircon)', preparation],
+            ['Hall use (up to 3 hours)', baseHallUse]
         );
 
         if (exceedingHours > 0) {
@@ -6761,14 +3515,7 @@ function updateResourcePaymentSummary() {
             ['Cleaning Fee', cleaning]
         );
 
-        total =
-            preparation
-            + baseHallUse
-            + exceedingCost
-            + soundSystem
-            + chairCost
-            + tableCost
-            + cleaning;
+        total = preparation + baseHallUse + exceedingCost + soundSystem + chairCost + tableCost + cleaning;
 
     } else {
 
@@ -6776,330 +3523,190 @@ function updateResourcePaymentSummary() {
          * Unknown/new resources keep the reservation fee,
          * but we do not invent hall charges for them.
          */
-        rows.push([
-            'Hall charges',
-            0
-        ]);
+        rows.push(['Hall charges', 0]);
     }
-
 
     if (paymentSummaryResource) {
-        paymentSummaryResource.textContent =
-            resourceName || '—';
+        paymentSummaryResource.textContent = resourceName || '—';
     }
-
 
     if (paymentSummaryDuration) {
-        paymentSummaryDuration.textContent =
-            eventHours > 0
-                ? `${eventHours} hour${eventHours === 1 ? '' : 's'}`
-                : 'Select a valid schedule';
+        paymentSummaryDuration.textContent = eventHours > 0
+            ? `${eventHours} hour${eventHours === 1 ? '' : 's'}`
+            : 'Select a valid schedule';
     }
 
+    resourceChargeList.innerHTML = rows.map(([label, amount]) => `
+        <div class="resource-charge-row">
+            <span>${escapeResourceSummary(label)}</span>
+            <strong>${resourceMoney(amount)}</strong>
+        </div>
+    `).join('');
 
-    resourceChargeList.innerHTML =
-        rows
-            .map(
-                ([label, amount]) => `
-                    <div class="resource-charge-row">
-                        <span>${escapeResourceSummary(label)}</span>
-                        <strong>${resourceMoney(amount)}</strong>
-                    </div>
-                `
-            )
-            .join('');
-
-
-    estimatedHallTotal.textContent =
-        resourceMoney(total);
-
+    estimatedHallTotal.textContent = resourceMoney(total);
 
     if (estimatedRemainingBalance) {
-
-        estimatedRemainingBalance.textContent =
-            resourceMoney(
-                Math.max(
-                    0,
-                    total - 1000
-                )
-            );
+        estimatedRemainingBalance.textContent = resourceMoney(Math.max(0, total - 1000));
     }
 }
 
+chairQuantity?.addEventListener('input', updateResourcePaymentSummary);
+tableQuantity?.addEventListener('input', updateResourcePaymentSummary);
+startInput?.addEventListener('change', updateResourcePaymentSummary);
+endInput?.addEventListener('change', updateResourcePaymentSummary);
 
-chairQuantity
-    ?.addEventListener(
-        'input',
-        updateResourcePaymentSummary
-    );
 
-tableQuantity
-    ?.addEventListener(
-        'input',
-        updateResourcePaymentSummary
-    );
+/* ============================================================
+   SUBMIT CONFIRMATION
+   ============================================================ */
 
-startInput
-    ?.addEventListener(
-        'change',
-        updateResourcePaymentSummary
-    );
-
-endInput
-    ?.addEventListener(
-        'change',
-        updateResourcePaymentSummary
-    );
-
-const resourceConfirmModal =
-    document.getElementById(
-        'resourceConfirmModal'
-    );
-
-const editResourceBooking =
-    document.getElementById(
-        'editResourceBooking'
-    );
-
-const confirmResourceBooking =
-    document.getElementById(
-        'confirmResourceBooking'
-    );
+const resourceConfirmModal = document.getElementById('resourceConfirmModal');
+const editResourceBooking = document.getElementById('editResourceBooking');
+const confirmResourceBooking = document.getElementById('confirmResourceBooking');
 
 let resourceBookingConfirmed = false;
 
 
-function escapeResourceSummary(value) {
-
-    return String(value ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
-
-
-function formatResourceDate(value) {
-
-    if (!value) {
-        return '—';
-    }
-
-    const date =
-        new Date(
-            value + 'T00:00:00'
-        );
-
-    return date.toLocaleDateString(
-        'en-PH',
-        {
-            month: 'long',
-            day: 'numeric',
-            year: 'numeric'
-        }
-    );
-}
-
-
-function formatResourceTime(value) {
-
-    if (!value) {
-        return '—';
-    }
-
-    const parts =
-        value.split(':');
-
-    let hour =
-        Number(parts[0]);
-
-    const minute =
-        String(parts[1] || '00')
-            .padStart(2, '0');
-
-    const suffix =
-        hour >= 12
-            ? 'PM'
-            : 'AM';
-
-    hour =
-        hour % 12 || 12;
-
-    return `${hour}:${minute} ${suffix}`;
-}
-
-
 function openResourceConfirmation() {
 
-    resourceConfirmModal
-        ?.classList
-        .add('open');
+    // Populate the review using the current form values before confirmation.
+    const reviewValue = (id, value) => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = value || '—';
+    };
 
-    resourceConfirmModal
-        ?.setAttribute(
-            'aria-hidden',
-            'false'
-        );
+    const formatReviewDate = value => {
+        if (!value) return '—';
+        const date = new Date(value + 'T00:00:00');
+        return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('en-PH', {
+            year: 'numeric', month: 'long', day: 'numeric'
+        });
+    };
 
-    document.body
-        .classList
-        .add('modal-open');
+    const formatReviewTime = value => {
+        if (!value) return '—';
+        const parts = value.split(':');
+        const date = new Date();
+        date.setHours(Number(parts[0]), Number(parts[1]), 0, 0);
+        return date.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
+    };
 
-    confirmResourceBooking
-        ?.focus();
+    const proof = document.getElementById('paymentProof')?.files?.[0];
+    const duration = resourceEventHours();
+
+    reviewValue('reviewResource', resourceBookingDisplay?.textContent.trim());
+    reviewValue('reviewCelebration', document.getElementById('celebrationType')?.value.trim());
+    reviewValue('reviewRequestor', document.getElementById('requestorName')?.value.trim());
+    reviewValue('reviewContact', contactNumber?.value.trim());
+    reviewValue('reviewEmail', bookingForm.elements.email_address?.value.trim() || 'Not provided');
+    reviewValue('reviewChairs', chairQuantity?.value || '0');
+    reviewValue('reviewTables', tableQuantity?.value || '0');
+    reviewValue('reviewDate', formatReviewDate(bookingDate?.value));
+    reviewValue('reviewSchedule', `${formatReviewTime(startInput?.value)} – ${formatReviewTime(endInput?.value)}`);
+    reviewValue('reviewDuration', duration > 0 ? `${duration} hour${duration === 1 ? '' : 's'}` : '—');
+    reviewValue('reviewHallTotal', estimatedHallTotal?.textContent || '—');
+    reviewValue('reviewBalance', estimatedRemainingBalance?.textContent || '—');
+    reviewValue('reviewPaymentProof', proof?.name || 'No file selected');
+
+    resourceConfirmModal?.classList.add('open');
+    resourceConfirmModal?.setAttribute('aria-hidden', 'false');
+
+    document.body.classList.add('modal-open');
+
+    confirmResourceBooking?.focus();
 }
 
 
 function closeResourceConfirmation() {
 
-    resourceConfirmModal
-        ?.classList
-        .remove('open');
-
-    resourceConfirmModal
-        ?.setAttribute(
-            'aria-hidden',
-            'true'
-        );
+    resourceConfirmModal?.classList.remove('open');
+    resourceConfirmModal?.setAttribute('aria-hidden', 'true');
 
     /*
      * The resource booking wizard is still open,
      * so keep the page body locked.
      */
-    document.body
-        .classList
-        .add('modal-open');
+    document.body.classList.add('modal-open');
 }
 
 
-editResourceBooking
-    ?.addEventListener(
-        'click',
-        closeResourceConfirmation
-    );
+editResourceBooking?.addEventListener('click', closeResourceConfirmation);
+
+resourceConfirmModal?.addEventListener('click', event => {
+
+    if (event.target === resourceConfirmModal) {
+        closeResourceConfirmation();
+    }
+});
 
 
-resourceConfirmModal
-    ?.addEventListener(
-        'click',
-        event => {
+confirmResourceBooking?.addEventListener('click', () => {
 
-            if (
-                event.target
-                === resourceConfirmModal
-            ) {
-                closeResourceConfirmation();
-            }
-        }
-    );
-
-
-confirmResourceBooking
-    ?.addEventListener(
-        'click',
-        () => {
-
-            /*
-             * Re-check ALL conditions immediately before
-             * the final POST.
-             */
-            if (
-                checkSelectedTimeOverlap()
-                ||
-                !validatePanel(1)
-                ||
-                !validatePanel(2)
-                ||
-                !validatePanel(3)
-            ) {
-                closeResourceConfirmation();
-                return;
-            }
-
-            resourceBookingConfirmed = true;
-
-            confirmResourceBooking.disabled = true;
-            confirmResourceBooking.textContent =
-                'Submitting…';
-
-            bookingForm.requestSubmit();
-        }
-    );
-
-
-bookingForm.addEventListener(
-
-    'submit',
-
-    event => {
-
-        /*
-         * Never allow submission if any step has become invalid.
-         */
-        if (
-            checkSelectedTimeOverlap()
-            ||
-            !validatePanel(1)
-            ||
-            !validatePanel(2)
-            ||
-            !validatePanel(3)
-        ) {
-
-            event.preventDefault();
-            resourceBookingConfirmed = false;
-            return;
-
-        }
-
-        /*
-         * First submit click opens the confirmation summary.
-         * Only the Confirm Booking button performs the real POST.
-         */
-        if (!resourceBookingConfirmed) {
-
-            event.preventDefault();
-
-            openResourceConfirmation();
-
-        }
-
+    /*
+     * Re-check ALL conditions immediately before
+     * the final POST.
+     */
+    if (
+        checkSelectedTimeOverlap()
+        || !validatePanel(1)
+        || !validatePanel(2)
+        || !validatePanel(3)
+    ) {
+        closeResourceConfirmation();
+        return;
     }
 
-);
+    resourceBookingConfirmed = true;
+
+    confirmResourceBooking.disabled = true;
+    confirmResourceBooking.textContent = 'Submitting…';
+
+    bookingForm.requestSubmit();
+});
+
+
+bookingForm.addEventListener('submit', event => {
+
+    /*
+     * Never allow submission if any step has become invalid.
+     */
+    if (
+        checkSelectedTimeOverlap()
+        || !validatePanel(1)
+        || !validatePanel(2)
+        || !validatePanel(3)
+    ) {
+
+        event.preventDefault();
+        resourceBookingConfirmed = false;
+        return;
+    }
+
+    /*
+     * First submit click opens the confirmation summary.
+     * Only the Confirm Booking button performs the real POST.
+     */
+    if (!resourceBookingConfirmed) {
+
+        event.preventDefault();
+
+        openResourceConfirmation();
+    }
+});
 
 
 /* ============================================================
    ESCAPE
    ============================================================ */
 
-document.addEventListener(
+document.addEventListener('keydown', event => {
 
-    'keydown',
-
-    event => {
-
-
-        if (
-            event.key === 'Escape'
-            &&
-            bookingModal
-                .classList
-                .contains('open')
-        ) {
-
-            closeBooking();
-
-        }
-
+    if (event.key === 'Escape' && bookingModal.classList.contains('open')) {
+        closeBooking();
     }
-
-);
-
+});
 
 })();
-
 
 </script>
 
@@ -7113,8 +3720,7 @@ document.addEventListener(
    ============================================================ */
 
 const resourcePersonNameSelector = '[data-person-name]';
-const resourceSafeTextSelector =
-    '#bookingForm input[type="text"]:not([data-person-name])';
+const resourceSafeTextSelector = '#bookingForm input[type="text"]:not([data-person-name])';
 
 function cleanResourcePersonName(value) {
     return String(value || '')
@@ -7136,9 +3742,7 @@ function cleanResourceInput(input) {
 
     if (!isName && !isSafeText) return;
 
-    const cleaner = isName
-        ? cleanResourcePersonName
-        : cleanResourceSafeText;
+    const cleaner = isName ? cleanResourcePersonName : cleanResourceSafeText;
 
     const original = input.value;
     const caret = input.selectionStart ?? original.length;
@@ -7156,15 +3760,13 @@ function cleanResourceInput(input) {
 
     if (isName) {
         input.setCustomValidity(
-            input.value.trim() !== '' &&
-            !/^[\p{L}\s]+$/u.test(input.value)
+            input.value.trim() !== '' && !/^[\p{L}\s]+$/u.test(input.value)
                 ? 'Please use letters and spaces only.'
                 : ''
         );
     } else {
         input.setCustomValidity(
-            input.value.trim() !== '' &&
-            !/^[\p{L}\p{N}\s,.\-\/#()]+$/u.test(input.value)
+            input.value.trim() !== '' && !/^[\p{L}\p{N}\s,.\-\/#()]+$/u.test(input.value)
                 ? 'Please remove unsupported special characters.'
                 : ''
         );
@@ -7185,12 +3787,7 @@ document.addEventListener('keydown', event => {
 
     if (!isName && !isSafeText) return;
 
-    if (
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey ||
-        event.key.length !== 1
-    ) {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) {
         return;
     }
 
@@ -7208,10 +3805,7 @@ document.addEventListener('input', event => {
 
     if (
         input instanceof HTMLInputElement &&
-        (
-            input.matches(resourcePersonNameSelector) ||
-            input.matches(resourceSafeTextSelector)
-        )
+        (input.matches(resourcePersonNameSelector) || input.matches(resourceSafeTextSelector))
     ) {
         cleanResourceInput(input);
     }
@@ -7227,13 +3821,9 @@ document.addEventListener('paste', event => {
 
     if (!isName && !isSafeText) return;
 
-    const cleaner = isName
-        ? cleanResourcePersonName
-        : cleanResourceSafeText;
+    const cleaner = isName ? cleanResourcePersonName : cleanResourceSafeText;
 
-    const pasted =
-        (event.clipboardData || window.clipboardData)
-            .getData('text');
+    const pasted = (event.clipboardData || window.clipboardData).getData('text');
 
     event.preventDefault();
 
@@ -7241,10 +3831,7 @@ document.addEventListener('paste', event => {
     const start = input.selectionStart ?? input.value.length;
     const end = input.selectionEnd ?? start;
 
-    input.value =
-        input.value.slice(0, start) +
-        cleaned +
-        input.value.slice(end);
+    input.value = input.value.slice(0, start) + cleaned + input.value.slice(end);
 
     const next = start + cleaned.length;
 
@@ -7257,15 +3844,90 @@ document.addEventListener('paste', event => {
 });
 
 document
-    .querySelectorAll(
-        resourcePersonNameSelector + ',' + resourceSafeTextSelector
-    )
+    .querySelectorAll(resourcePersonNameSelector + ',' + resourceSafeTextSelector)
     .forEach(cleanResourceInput);
-
 
 </script>
 
 
-</body>
+<script>
+/* End-time dropdown only offers times after the chosen start time. */
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('bookingForm');
+    var start = document.getElementById('startTime');
+    var end = document.getElementById('endTime');
+    if (!form || !start || !end) return;
 
+    var slots = <?= json_encode($resourceTimeSlots, JSON_UNESCAPED_UNICODE) ?>;
+
+    function rebuildEndOptions() {
+        var previous = end.value;
+        end.innerHTML = '';
+
+        var placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = start.value ? 'Tap to choose end time' : 'Choose start time first';
+        end.appendChild(placeholder);
+
+        if (start.value) {
+            slots.forEach(function (slot) {
+                if (slot.value > start.value) {
+                    var option = document.createElement('option');
+                    option.value = slot.value;
+                    option.textContent = slot.label;
+                    end.appendChild(option);
+                }
+            });
+        }
+
+        var stillValid = previous && Array.prototype.some.call(end.options, function (o) {
+            return o.value === previous;
+        });
+        end.value = stillValid ? previous : '';
+
+        if (previous !== end.value) {
+            end.dispatchEvent(new Event('input', { bubbles: true }));
+            end.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    }
+
+    start.addEventListener('change', rebuildEndOptions);
+    form.addEventListener('reset', function () { setTimeout(rebuildEndOptions, 0); });
+    rebuildEndOptions();
+});
+</script>
+
+
+<script>
+/* Chairs / tables: whole numbers only, maximum 1,000. */
+document.addEventListener('DOMContentLoaded', function () {
+    var MAX = 1000;
+
+    ['chairQuantity', 'tableQuantity'].forEach(function (id) {
+        var input = document.getElementById(id);
+        if (!input) return;
+
+        /* Block keys that make decimals, negatives or exponents. */
+        input.addEventListener('keydown', function (event) {
+            if (['.', ',', 'e', 'E', '+', '-'].indexOf(event.key) !== -1) {
+                event.preventDefault();
+            }
+        });
+
+        /* Clean anything typed or pasted: digits only, never above 1,000. */
+        input.addEventListener('input', function () {
+            var raw = String(input.value);
+            var whole = raw.split(/[.,]/)[0].replace(/\D/g, '');
+            var clean = whole === '' ? '' : String(Math.min(MAX, parseInt(whole, 10)));
+
+            if (raw !== clean) {
+                input.value = clean;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        });
+    });
+});
+</script>
+
+</body>
 </html>

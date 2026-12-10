@@ -52,28 +52,17 @@ if (
 | ADMIN NAVIGATION
 |--------------------------------------------------------------------------
 |
-| IMPORTANT:
-|
 | Group Weddings has been removed.
 |
-| Certificate Requests:
-|     Available to Admin and Super Admin.
+| Certificate Requests and Certificates are available to Admin and
+| Super Admin.
 |
-| Certificates:
-|     Available to Admin and Super Admin.
-|
-| can_access_page() will automatically hide pages that are restricted
+| can_access_page() automatically hides pages that are restricted
 | inside config/permissions.php.
 |
 */
 
 $navGroups = [
-
-    /*
-    |--------------------------------------------------------------------------
-    | DAILY OPERATIONS
-    |--------------------------------------------------------------------------
-    */
 
     'Daily operations' => [
 
@@ -82,7 +71,7 @@ $navGroups = [
 
         'messages.php'
             => '✉ Messages',
-            
+
         'event-calendar.php'
             => '▦ Event Calendar',
 
@@ -94,12 +83,6 @@ $navGroups = [
 
     ],
 
-
-    /*
-    |--------------------------------------------------------------------------
-    | PARISH MANAGEMENT
-    |--------------------------------------------------------------------------
-    */
 
     'Parish management' => [
 
@@ -121,12 +104,6 @@ $navGroups = [
     ],
 
 
-    /*
-    |--------------------------------------------------------------------------
-    | ADMINISTRATION
-    |--------------------------------------------------------------------------
-    */
-
     'Administration' => [
 
         'users.php'
@@ -143,12 +120,6 @@ $navGroups = [
 
     ],
 
-
-    /*
-    |--------------------------------------------------------------------------
-    | SYSTEM MANAGEMENT
-    |--------------------------------------------------------------------------
-    */
 
     'System management' => [
 
@@ -187,12 +158,6 @@ $navGroups = [
     gap: 8px;
 }
 
-
-/*
-|--------------------------------------------------------------------------
-| NAVIGATION LABEL
-|--------------------------------------------------------------------------
-*/
 
 .admin-nav-label {
     min-width: 0;
@@ -233,22 +198,10 @@ $navGroups = [
 }
 
 
-/*
-|--------------------------------------------------------------------------
-| HIDDEN BADGE
-|--------------------------------------------------------------------------
-*/
-
 .sidebar-message-badge[hidden] {
     display: none;
 }
 
-
-/*
-|--------------------------------------------------------------------------
-| ACTIVE PAGE BADGE
-|--------------------------------------------------------------------------
-*/
 
 .admin-nav a.active .sidebar-message-badge {
 
@@ -258,10 +211,51 @@ $navGroups = [
 
 }
 
+
+/*
+|--------------------------------------------------------------------------
+| PINNED SIDEBAR (desktop)
+|--------------------------------------------------------------------------
+| The sidebar stays in place while the page scrolls. It is exactly one
+| screen tall; if the menu is longer than the screen, the menu itself
+| scrolls INSIDE the sidebar (the page does not move it).
+|
+| The class "sidebar-pinned" is added by the script below ONLY when the
+| theme stylesheet has not already fixed the sidebar in place, so a
+| layout that already works is never disturbed.
+|--------------------------------------------------------------------------
+*/
+
+@media (min-width: 901px) {
+
+    .admin-sidebar.sidebar-pinned {
+
+        position: sticky;
+
+        top: 0;
+
+        align-self: flex-start;
+
+        flex-shrink: 0;
+
+        height: 100vh;
+        height: 100dvh;
+
+        overflow-y: auto;
+        overflow-x: hidden;
+
+        overscroll-behavior: contain;
+
+        scrollbar-width: thin;
+
+    }
+
+}
+
 </style>
 
 
-<aside class="sidebar admin-sidebar">
+<aside class="sidebar admin-sidebar" id="adminSidebar">
 
 
     <!-- =====================================================
@@ -317,11 +311,8 @@ $navGroups = [
             /*
              * Filter links according to config/permissions.php.
              *
-             * Super Admin:
-             *     Everything remains visible.
-             *
-             * Admin:
-             *     Restricted pages disappear automatically.
+             * Super Admin: everything remains visible.
+             * Admin: restricted pages disappear automatically.
              */
 
             $visible = array_filter(
@@ -441,6 +432,96 @@ $navGroups = [
 
 
 </aside>
+
+
+<script>
+/*
+|--------------------------------------------------------------------------
+| KEEP THE SIDEBAR STILL
+|--------------------------------------------------------------------------
+| 1. Pins the sidebar in place (only if the theme has not already fixed it).
+| 2. Remembers how far the menu was scrolled and restores it immediately,
+|    so the menu does not jump back to the top when the page is refreshed
+|    or when another page is opened.
+| This runs right after the sidebar is drawn, before the page is painted.
+|--------------------------------------------------------------------------
+*/
+(function () {
+
+    var sidebar = document.getElementById('adminSidebar');
+
+    if (!sidebar) {
+        return;
+    }
+
+    var KEY = 'smartParishAdminSidebarScroll';
+
+    /* 1. Pin it, unless the theme already positions it. */
+    var position = window.getComputedStyle(sidebar).position;
+
+    if (position === 'static' || position === 'relative') {
+        sidebar.classList.add('sidebar-pinned');
+    }
+
+    /* 2. Restore the saved menu scroll position. */
+    var saved = null;
+
+    try {
+        saved = window.sessionStorage.getItem(KEY);
+    } catch (error) {
+        saved = null;
+    }
+
+    if (saved !== null && !isNaN(parseInt(saved, 10))) {
+
+        sidebar.scrollTop = parseInt(saved, 10);
+
+    } else {
+
+        /* First visit: make sure the current page's link is visible. */
+        var active = sidebar.querySelector('.admin-nav a.active');
+
+        if (active) {
+
+            var top = active.getBoundingClientRect().top
+                    - sidebar.getBoundingClientRect().top
+                    + sidebar.scrollTop;
+
+            if (
+                top < sidebar.scrollTop ||
+                top > sidebar.scrollTop + sidebar.clientHeight - 60
+            ) {
+                sidebar.scrollTop = Math.max(
+                    0,
+                    top - (sidebar.clientHeight / 2)
+                );
+            }
+
+        }
+
+    }
+
+    /* 3. Save the position whenever the menu is scrolled or the page closes. */
+    function save() {
+        try {
+            window.sessionStorage.setItem(KEY, String(sidebar.scrollTop));
+        } catch (error) {
+            /* Storage unavailable: ignore. */
+        }
+    }
+
+    sidebar.addEventListener('scroll', save, { passive: true });
+    window.addEventListener('pagehide', save);
+
+    /* Save right before navigating to another admin page. */
+    sidebar.addEventListener('click', function (event) {
+        if (event.target.closest('a')) {
+            save();
+        }
+    });
+
+})();
+</script>
 
 
 <?php

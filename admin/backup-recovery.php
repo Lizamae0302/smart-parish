@@ -1,9 +1,20 @@
 <?php
 declare(strict_types=1);
 
+/* Real (local) time for file names, "Created" column and dump headers */
+date_default_timezone_set('Asia/Manila');
+@set_time_limit(0);
+@ini_set('memory_limit', '512M');
+ignore_user_abort(true);
+
 require '../config/db.php';
 require '../config/auth.php';
 require_role('admin', 'login.php');
+
+/* Make MySQL TIMESTAMP columns display in Manila time (UTC+8) for this page */
+try {
+    $pdo->exec("SET time_zone = '+08:00'");
+} catch (Throwable $ignored) {}
 
 $u = current_user();
 $root = dirname(__DIR__);
@@ -15,7 +26,7 @@ if (!is_dir($backupDir)) {
 }
 
 function br_e(string $value): string {
-    return htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
 function br_redirect(string $url = 'backup-recovery.php'): never {
@@ -54,63 +65,72 @@ function br_create_backup(PDO $pdo, string $backupDir): array {
     $dbName = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
     if ($dbName === '') throw new RuntimeException('No database is selected.');
 
-    $tables = $pdo->query('SHOW FULL TABLES WHERE Table_type = "BASE TABLE"')->fetchAll(PDO::FETCH_NUM);
-    $filename = 'smart_parish_backup_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)) . '.sql';
-    $path = $backupDir . '/' . $filename;
-
-    $fh = fopen($path, 'wb');
-    if (!$fh) throw new RuntimeException('Could not create the backup file.');
-
-    $write = static function ($fh, string $text): void {
-        if (fwrite($fh, $text) === false) throw new RuntimeException('Could not write the backup file.');
-    };
+    /* Read TIMESTAMP values in UTC, matching the SET time_zone line written in the file */
+    $origTz = (string)$pdo->query('SELECT @@session.time_zone')->fetchColumn();
+    $pdo->exec("SET time_zone = '+00:00'");
 
     try {
-        $write($fh, "-- Smart Parish database backup\n");
-        $write($fh, "-- Database: `" . str_replace('`', '``', $dbName) . "`\n");
-        $write($fh, "-- Generated: " . date('Y-m-d H:i:s') . "\n\n");
-        $write($fh, "SET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n");
-        $write($fh, "SET time_zone = \"+00:00\";\n");
-        $write($fh, "SET FOREIGN_KEY_CHECKS=0;\n");
-        $write($fh, "SET NAMES utf8mb4;\n\n");
+        $tables = $pdo->query('SHOW FULL TABLES WHERE Table_type = "BASE TABLE"')->fetchAll(PDO::FETCH_NUM);
+        $filename = 'smart_parish_backup_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)) . '.sql';
+        $path = $backupDir . '/' . $filename;
 
-        foreach ($tables as $row) {
-            $table = (string)$row[0];
-            $quotedTable = '`' . str_replace('`', '``', $table) . '`';
+        $fh = fopen($path, 'wb');
+        if (!$fh) throw new RuntimeException('Could not create the backup file.');
 
-            $createRow = $pdo->query("SHOW CREATE TABLE {$quotedTable}")->fetch(PDO::FETCH_NUM);
-            if (!$createRow || empty($createRow[1])) continue;
+        $write = static function ($fh, string $text): void {
+            if (fwrite($fh, $text) === false) throw new RuntimeException('Could not write the backup file.');
+        };
 
-            $write($fh, "-- --------------------------------------------------------\n");
-            $write($fh, "-- Table structure for table {$quotedTable}\n\n");
-            $write($fh, "DROP TABLE IF EXISTS {$quotedTable};\n");
-            $write($fh, $createRow[1] . ";\n\n");
+        try {
+            $write($fh, "-- Smart Parish database backup\n");
+            $write($fh, "-- Database: `" . str_replace('`', '``', $dbName) . "`\n");
+            $write($fh, "-- Generated: " . date('Y-m-d H:i:s') . " (Asia/Manila)\n");
+            $write($fh, "-- TIMESTAMP values below are stored in UTC\n\n");
+            $write($fh, "SET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n");
+            $write($fh, "SET time_zone = \"+00:00\";\n");
+            $write($fh, "SET FOREIGN_KEY_CHECKS=0;\n");
+            $write($fh, "SET NAMES utf8mb4;\n\n");
 
-            $stmt = $pdo->query("SELECT * FROM {$quotedTable}");
-            $columnCount = $stmt->columnCount();
+            foreach ($tables as $row) {
+                $table = (string)$row[0];
+                $quotedTable = '`' . str_replace('`', '``', $table) . '`';
 
-            while ($data = $stmt->fetch(PDO::FETCH_NUM)) {
-                $values = [];
-                for ($i = 0; $i < $columnCount; $i++) {
-                    $values[] = br_sql_value($pdo, $data[$i]);
+                $createRow = $pdo->query("SHOW CREATE TABLE {$quotedTable}")->fetch(PDO::FETCH_NUM);
+                if (!$createRow || empty($createRow[1])) continue;
+
+                $write($fh, "-- --------------------------------------------------------\n");
+                $write($fh, "-- Table structure for table {$quotedTable}\n\n");
+                $write($fh, "DROP TABLE IF EXISTS {$quotedTable};\n");
+                $write($fh, $createRow[1] . ";\n\n");
+
+                $stmt = $pdo->query("SELECT * FROM {$quotedTable}");
+                $columnCount = $stmt->columnCount();
+
+                while ($data = $stmt->fetch(PDO::FETCH_NUM)) {
+                    $values = [];
+                    for ($i = 0; $i < $columnCount; $i++) {
+                        $values[] = br_sql_value($pdo, $data[$i]);
+                    }
+                    $write(
+                        $fh,
+                        "INSERT INTO {$quotedTable} VALUES (" . implode(',', $values) . ");\n"
+                    );
                 }
-                $write(
-                    $fh,
-                    "INSERT INTO {$quotedTable} VALUES (" . implode(',', $values) . ");\n"
-                );
+                $write($fh, "\n");
             }
-            $write($fh, "\n");
+
+            $write($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
+            fclose($fh);
+        } catch (Throwable $e) {
+            fclose($fh);
+            @unlink($path);
+            throw $e;
         }
 
-        $write($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
-        fclose($fh);
-    } catch (Throwable $e) {
-        fclose($fh);
-        @unlink($path);
-        throw $e;
+        return ['name' => $filename, 'path' => $path];
+    } finally {
+        $pdo->exec('SET time_zone = ' . $pdo->quote($origTz));
     }
-
-    return ['name' => $filename, 'path' => $path];
 }
 
 function br_split_sql(string $sql): array {
@@ -192,34 +212,62 @@ function br_split_sql(string $sql): array {
     return $statements;
 }
 
-function br_restore_sql(PDO $pdo, string $sql): int {
+function br_upload_error(int $code): string {
+    return match ($code) {
+        UPLOAD_ERR_INI_SIZE   => 'The file is larger than upload_max_filesize (' . ini_get('upload_max_filesize') . ') in php.ini.',
+        UPLOAD_ERR_FORM_SIZE  => 'The file is larger than the form allows.',
+        UPLOAD_ERR_PARTIAL    => 'The file was only partially uploaded. Try again.',
+        UPLOAD_ERR_NO_FILE    => 'No file was selected.',
+        UPLOAD_ERR_NO_TMP_DIR => 'PHP has no temporary folder for uploads (upload_tmp_dir).',
+        UPLOAD_ERR_CANT_WRITE => 'PHP could not write the uploaded file to disk.',
+        default               => 'Upload failed (error code ' . $code . ').',
+    };
+}
+
+function br_restore_sql(PDO $pdo, string $sql): array {
     if (stripos($sql, 'CREATE TABLE') === false && stripos($sql, 'INSERT INTO') === false) {
         throw new RuntimeException('The selected file does not look like a database SQL backup.');
     }
 
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
     $statements = br_split_sql($sql);
     if (!$statements) throw new RuntimeException('No executable SQL statements were found.');
 
+    $origTz = (string)$pdo->query('SELECT @@session.time_zone')->fetchColumn();
     $pdo->exec('SET FOREIGN_KEY_CHECKS=0');
+    $pdo->exec("SET time_zone = '+00:00'"); /* backups store TIMESTAMP values in UTC */
     $executed = 0;
+    $errors = [];
 
     try {
         foreach ($statements as $statement) {
             $trim = ltrim($statement);
             if ($trim === '') continue;
 
-            if (preg_match('/^(CREATE\s+DATABASE|DROP\s+DATABASE|USE\s+)/i', $trim)) {
+            /* Skip statements that must not run from the web restore */
+            if (preg_match('/^(CREATE\s+DATABASE|DROP\s+DATABASE|USE\s|START\s+TRANSACTION|COMMIT|BEGIN)/i', $trim)) {
                 continue;
             }
 
-            $pdo->exec($statement);
-            $executed++;
+            try {
+                /* phpMyAdmin dumps have no DROP TABLE, so drop the table before re-creating it */
+                if (preg_match('/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(`(?:[^`]|``)+`)/i', $trim, $m)) {
+                    $pdo->exec('DROP TABLE IF EXISTS ' . $m[1]);
+                }
+                $pdo->exec($statement);
+                $executed++;
+            } catch (Throwable $e) {
+                $errors[] = $e->getMessage() . ' [' . mb_substr(preg_replace('/\s+/', ' ', $statement), 0, 120) . ']';
+                if (count($errors) >= 25) break;
+            }
         }
     } finally {
         $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+        $pdo->exec('SET time_zone = ' . $pdo->quote($origTz));
     }
 
-    return $executed;
+    return ['executed' => $executed, 'errors' => $errors];
 }
 
 /* DOWNLOAD */
@@ -246,19 +294,32 @@ if (isset($_GET['download'])) {
 
 /* POST ACTIONS */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    /* When the upload is bigger than post_max_size, PHP throws away $_POST and $_FILES completely */
+    if (!$_POST && !$_FILES && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        br_flash_set(
+            'error',
+            'The file is larger than this server allows (post_max_size = ' . ini_get('post_max_size') .
+            ', upload_max_filesize = ' . ini_get('upload_max_filesize') .
+            '). Increase both in php.ini and restart Apache.'
+        );
+        br_redirect();
+    }
+
     verify_csrf();
     $action = (string)($_POST['action'] ?? '');
 
     if ($action === 'create_backup') {
         try {
             $created = br_create_backup($pdo, $backupDir);
-            if (function_exists('log_activity')) {
-                log_activity($pdo, $u['id'], 'Created database backup', $created['name']);
-            }
+            try {
+                if (function_exists('log_activity')) {
+                    log_activity($pdo, $u['id'], 'Created database backup', $created['name']);
+                }
+            } catch (Throwable $ignored) {}
             br_flash_set('success', 'Database backup created successfully.');
         } catch (Throwable $e) {
             error_log('Backup creation failed: ' . $e->getMessage());
-            br_flash_set('error', 'Backup could not be created. Check the backup directory permissions.');
+            br_flash_set('error', 'Backup could not be created: ' . $e->getMessage());
         }
         br_redirect();
     }
@@ -272,9 +333,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $path = $backupDir . '/' . $name;
         if (is_file($path) && @unlink($path)) {
-            if (function_exists('log_activity')) {
-                log_activity($pdo, $u['id'], 'Deleted database backup', $name);
-            }
+            try {
+                if (function_exists('log_activity')) {
+                    log_activity($pdo, $u['id'], 'Deleted database backup', $name);
+                }
+            } catch (Throwable $ignored) {}
             br_flash_set('success', 'Backup file deleted.');
         } else {
             br_flash_set('error', 'Backup file could not be deleted.');
@@ -283,7 +346,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'restore_backup') {
-        $confirm = trim((string)($_POST['restore_confirmation'] ?? ''));
+        /* the input is shown in capitals by CSS, but the typed value may be lowercase */
+        $confirm = strtoupper(trim((string)($_POST['restore_confirmation'] ?? '')));
         if ($confirm !== 'RESTORE') {
             br_flash_set('error', 'Type RESTORE exactly to confirm database recovery.');
             br_redirect();
@@ -295,8 +359,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $file = $_FILES['restore_file'];
-        if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-            br_flash_set('error', 'The SQL backup upload failed.');
+        $uploadError = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($uploadError !== UPLOAD_ERR_OK) {
+            br_flash_set('error', br_upload_error($uploadError));
             br_redirect();
         }
 
@@ -322,28 +387,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             /* Safety backup before restore */
             $before = br_create_backup($pdo, $backupDir);
 
-            $executed = br_restore_sql($pdo, $sql);
+            $result = br_restore_sql($pdo, $sql);
 
-            if (function_exists('log_activity')) {
-                log_activity(
-                    $pdo,
-                    $u['id'],
-                    'Restored database backup',
-                    $originalName . ' — safety backup: ' . $before['name']
+            /* Logging must never turn a successful restore into an error */
+            try {
+                if (function_exists('log_activity')) {
+                    log_activity(
+                        $pdo,
+                        $u['id'],
+                        'Restored database backup',
+                        $originalName . ' — safety backup: ' . $before['name']
+                    );
+                }
+            } catch (Throwable $ignored) {}
+
+            if ($result['errors']) {
+                @file_put_contents(
+                    $backupDir . '/restore-errors.log',
+                    date('c') . ' ' . $originalName . "\n" . implode("\n", $result['errors']) . "\n\n",
+                    FILE_APPEND
+                );
+                br_flash_set(
+                    'error',
+                    'Restore finished with ' . count($result['errors']) . ' error(s) (' .
+                    $result['executed'] . ' statements succeeded). First errors: ' .
+                    implode(' || ', array_slice($result['errors'], 0, 3)) .
+                    ' — safety backup: ' . $before['name']
+                );
+            } else {
+                br_flash_set(
+                    'success',
+                    'Database restore completed. A safety backup was created first. ' .
+                    $result['executed'] . ' SQL statement(s) were processed.'
                 );
             }
-
-            br_flash_set(
-                'success',
-                'Database restore completed. A safety backup was created first. ' .
-                $executed . ' SQL statement(s) were processed.'
-            );
         } catch (Throwable $e) {
             error_log('Database restore failed: ' . $e->getMessage());
-            br_flash_set(
-                'error',
-                'Restore stopped because an SQL statement failed. Your pre-restore safety backup is kept in the backup folder.'
-            );
+            br_flash_set('error', 'Restore stopped: ' . $e->getMessage());
         }
 
         br_redirect();
@@ -477,7 +557,8 @@ function br_format_bytes(int $bytes): string {
         <p>
             Recovery can replace existing database structures and records.
             Smart Parish automatically creates a safety backup immediately
-            before attempting the restore.
+            before attempting the restore. Only tables contained in the
+            selected file are replaced.
         </p>
 
         <form method="post" enctype="multipart/form-data" id="restoreForm">
@@ -590,7 +671,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const button = document.getElementById('restoreButton');
 
     form.addEventListener('submit', function (event) {
-        if (confirmation.value.trim() !== 'RESTORE') {
+        if (confirmation.value.trim().toUpperCase() !== 'RESTORE') {
             event.preventDefault();
             alert('Type RESTORE exactly before continuing.');
             confirmation.focus();

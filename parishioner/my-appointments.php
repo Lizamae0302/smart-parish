@@ -117,6 +117,7 @@ $s = $pdo->prepare(
                  'needs_action',
                  'resubmitted',
                  'rescheduled_pending',
+                 'scheduled_pending',
                  'approved'
              ) THEN 0
              ELSE 1
@@ -127,6 +128,7 @@ $s = $pdo->prepare(
                  'needs_action',
                  'resubmitted',
                  'rescheduled_pending',
+                 'scheduled_pending',
                  'approved'
              ) THEN a.id
          END ASC,
@@ -136,6 +138,7 @@ $s = $pdo->prepare(
                  'needs_action',
                  'resubmitted',
                  'rescheduled_pending',
+                 'scheduled_pending',
                  'approved'
              ) THEN a.id
          END DESC"
@@ -661,6 +664,7 @@ $eyebrow = 'Bookings';
 .appointments-page-card .badge.needs_action,
 
 .appointments-page-card .badge.rescheduled_pending{background:#fde6d3;color:#a24d12}
+.appointments-page-card .badge.scheduled_pending{background:#fdf1cf;color:#8a6410}
 
 .appointments-page-card .badge.approved{background:#dff1e1;color:#256a3a}
 
@@ -950,6 +954,19 @@ $eyebrow = 'Bookings';
 .appt-cancel-actions button{flex:1;min-height:44px;cursor:pointer}
 .appt-cancel-dialog button:focus-visible{outline:3px solid #755719;outline-offset:3px}
 @media(max-width:480px){.appt-cancel-dialog{padding:27px 18px}.appt-cancel-actions{flex-direction:column}.appt-cancel-actions button{width:100%}}
+
+
+/* Accepted schedule success modal */
+.schedule-accepted-overlay[hidden]{display:none!important}
+.schedule-accepted-overlay{position:fixed;inset:0;z-index:100001;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(35,26,20,.62);overflow-y:auto}
+.schedule-accepted-dialog{position:relative;width:min(100%,460px);padding:32px 26px;text-align:center;color:#3b2a1f;background:#fffefa;border:1px solid #dfc56f;border-radius:20px;box-shadow:0 22px 65px rgba(35,26,20,.28)}
+.schedule-accepted-icon{display:grid;place-items:center;width:66px;height:66px;margin:0 auto 17px;border-radius:50%;background:#e6f4e8;color:#26734d;font-size:34px;font-weight:700}
+.schedule-accepted-dialog h2{margin:0 0 10px;color:#3b2a1f;font-size:23px;line-height:1.25}
+.schedule-accepted-dialog p{margin:0 0 14px;color:#6b5a49;font-size:14px;line-height:1.65}
+.schedule-accepted-status{display:inline-block;margin:4px 0 20px;padding:7px 13px;border:1px solid #dfc56f;border-radius:999px;background:#fdf1cf;color:#8a6410;font-size:12px;font-weight:700}
+.schedule-accepted-dialog .btn{min-width:150px;min-height:44px;cursor:pointer}
+@media(max-width:480px){.schedule-accepted-dialog{padding:28px 19px}.schedule-accepted-dialog h2{font-size:21px}}
+
 </style>
 
 </head>
@@ -1071,6 +1088,8 @@ $eyebrow = 'Bookings';
                             'resubmitted',
 
                             'rescheduled_pending',
+
+                            'scheduled_pending',
 
                             'approved',
 
@@ -1573,6 +1592,24 @@ $eyebrow = 'Bookings';
 
 
 
+
+<?php if (($_GET['schedule_accepted'] ?? '') === '1'): ?>
+<div class="schedule-accepted-overlay" id="scheduleAcceptedOverlay">
+    <div class="schedule-accepted-dialog" role="dialog" aria-modal="true"
+         aria-labelledby="scheduleAcceptedTitle" aria-describedby="scheduleAcceptedDescription" tabindex="-1">
+        <div class="schedule-accepted-icon" aria-hidden="true">&#10003;</div>
+        <h2 id="scheduleAcceptedTitle">Your new schedule has been accepted!</h2>
+        <p id="scheduleAcceptedDescription">
+            Thank you for confirming your new appointment schedule.
+            Your appointment has returned to Pending and is waiting for the parish office to review it.
+        </p>
+        <div class="schedule-accepted-status">Pending · Awaiting parish office approval</div>
+        <p>You will see the final status here once the parish office approves your appointment.</p>
+        <button type="button" class="btn" id="scheduleAcceptedOkay">Okay, got it</button>
+    </div>
+</div>
+<?php endif; ?>
+
 <!-- One accessible confirmation modal, shared by service and resource bookings. -->
 <div class="appt-cancel-overlay" id="apptCancelOverlay" hidden>
     <div class="appt-cancel-dialog" role="dialog" aria-modal="true" aria-labelledby="apptCancelTitle" aria-describedby="apptCancelDescription" tabindex="-1">
@@ -1590,6 +1627,39 @@ $eyebrow = 'Bookings';
         </div>
     </div>
 </div>
+
+<script>
+(function () {
+    'use strict';
+    const overlay = document.getElementById('scheduleAcceptedOverlay');
+    if (!overlay) return;
+    const dialog = overlay.querySelector('.schedule-accepted-dialog');
+    const okay = document.getElementById('scheduleAcceptedOkay');
+    function closeAcceptedModal() {
+        overlay.hidden = true;
+        document.body.style.overflow = '';
+        try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('schedule_accepted');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        } catch (e) {}
+    }
+    document.body.style.overflow = 'hidden';
+    okay.addEventListener('click', closeAcceptedModal);
+    overlay.addEventListener('click', function (event) {
+        if (event.target === overlay) closeAcceptedModal();
+    });
+    document.addEventListener('keydown', function (event) {
+        if (overlay.hidden) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeAcceptedModal();
+        }
+    });
+    dialog.focus();
+})();
+</script>
+
 <script>
 (function () {
     'use strict';

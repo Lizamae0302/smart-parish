@@ -2347,6 +2347,52 @@ $rows =
     .announcement-item.pinned-announcement { padding: 14px; }
 }
 
+
+/* Announcement delete confirmation modal */
+.delete-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(24, 20, 16, .58);
+    backdrop-filter: blur(3px);
+}
+.delete-modal-backdrop.is-open { display: flex; }
+.delete-modal {
+    width: min(100%, 430px);
+    padding: 26px;
+    border: 1px solid #E7CF82;
+    border-radius: 18px;
+    background: #FFFEFA;
+    box-shadow: 0 22px 70px rgba(0,0,0,.24);
+    animation: deleteModalIn .18s ease-out;
+}
+.delete-modal-icon {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    margin-bottom: 15px;
+    border-radius: 50%;
+    background: #FCE8E6;
+    color: #A13C34;
+    font-size: 23px;
+}
+.delete-modal h2 { margin: 0 0 8px; color: #3B2A1F; }
+.delete-modal p { margin: 0; color: #756b61; line-height: 1.55; overflow-wrap: anywhere; }
+.delete-modal-title { color: #3B2A1F; font-weight: 700; }
+.delete-modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.delete-modal-actions button { min-width: 112px; }
+@keyframes deleteModalIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@media (max-width: 480px) {
+    .delete-modal { padding: 21px; }
+    .delete-modal-actions { flex-direction: column-reverse; }
+    .delete-modal-actions button { width: 100%; }
+}
+
 </style>
 
 
@@ -3824,116 +3870,13 @@ endif;
 
 
 
-<form
-
-
-
-    method="post"
-
-
-
-    onsubmit="
-
-        return confirm(
-
-            'Delete this announcement?'
-
-        )
-
-    "
-
-
-
->
-
-
-
-
-
-<?= csrf_field() ?>
-
-
-
-
-
-<input
-
-
-
-    type="hidden"
-
-
-
-    name="action"
-
-
-
-    value="delete"
-
-
-
->
-
-
-
-
-
-<input
-
-
-
-    type="hidden"
-
-
-
-    name="id"
-
-
-
-    value="<?=
-
-        (int)$r['id']
-
-    ?>"
-
-
-
->
-
-
-
-
-
-<button
-
-
-
-    class="
-
-        btn
-
-        danger
-
-        small
-
-    "
-
-
-
->
-
-
-
-    Delete
-
-
-
-</button>
-
-
-
-
-
+<form method="post" class="announcement-delete-form" data-announcement-title="<?= e($r['title']) ?>">
+    <?= csrf_field() ?>
+    <input type="hidden" name="action" value="delete">
+    <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
+    <button type="button" class="btn danger small" data-open-delete-modal>
+        Delete
+    </button>
 </form>
 
 
@@ -3996,7 +3939,64 @@ endforeach;
 
 
 
+
+<!-- Delete announcement confirmation modal -->
+<div class="delete-modal-backdrop" id="deleteAnnouncementModal" aria-hidden="true">
+    <section class="delete-modal" role="dialog" aria-modal="true" aria-labelledby="deleteAnnouncementHeading" aria-describedby="deleteAnnouncementDescription">
+        <div class="delete-modal-icon" aria-hidden="true">!</div>
+        <h2 id="deleteAnnouncementHeading">Delete announcement?</h2>
+        <p id="deleteAnnouncementDescription">Are you sure you want to delete <span class="delete-modal-title" id="deleteAnnouncementTitle">this announcement</span>? This action cannot be undone.</p>
+        <div class="delete-modal-actions">
+            <button type="button" class="btn light" id="cancelAnnouncementDelete">Cancel</button>
+            <button type="button" class="btn danger" id="confirmAnnouncementDelete">Confirm Delete</button>
+        </div>
+    </section>
+</div>
+
 <script>
+
+/* Announcement delete confirmation modal */
+(() => {
+    const modal = document.getElementById('deleteAnnouncementModal');
+    const titleNode = document.getElementById('deleteAnnouncementTitle');
+    const cancelButton = document.getElementById('cancelAnnouncementDelete');
+    const confirmButton = document.getElementById('confirmAnnouncementDelete');
+    if (!modal || !titleNode || !cancelButton || !confirmButton) return;
+
+    let pendingForm = null;
+    let previousFocus = null;
+
+    const closeModal = () => {
+        modal.classList.remove('is-open');
+        modal.setAttribute('aria-hidden', 'true');
+        pendingForm = null;
+        if (previousFocus) previousFocus.focus();
+    };
+
+    document.querySelectorAll('[data-open-delete-modal]').forEach(button => {
+        button.addEventListener('click', () => {
+            pendingForm = button.closest('form');
+            if (!pendingForm) return;
+            previousFocus = button;
+            titleNode.textContent = pendingForm.dataset.announcementTitle || 'this announcement';
+            modal.classList.add('is-open');
+            modal.setAttribute('aria-hidden', 'false');
+            cancelButton.focus();
+        });
+    });
+
+    cancelButton.addEventListener('click', closeModal);
+    confirmButton.addEventListener('click', () => {
+        if (pendingForm) pendingForm.submit();
+    });
+    modal.addEventListener('click', event => {
+        if (event.target === modal) closeModal();
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && modal.classList.contains('is-open')) closeModal();
+    });
+})();
+
 
 
 

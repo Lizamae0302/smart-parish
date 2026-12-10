@@ -1,26 +1,33 @@
 <?php
+declare(strict_types=1);
 require '../config/db.php';
-require_once '../config/mass_schedule.php';
 require '../config/auth.php';
+require_once '../config/notification_messages.php';
 require_once '../config/mailer.php';
+require_once '../config/env.php';
+require_once '../config/mass_schedule.php';
 
 /*
-|--------------------------------------------------------------------------
-| TEXTBEE SMS CONFIGURATION
-|--------------------------------------------------------------------------
-| TextBee credentials are loaded from the private .env file.
-| Never place the real API key or Device ID directly in this PHP file.
-*/
-require_once '../config/env.php';
+ * Latest time a resource may be reserved until.
+ * Keep in sync with RESOURCE_CLOSE_TIME in resources.php (admin and parishioner).
+ * Both booking pages allow reservations until 8:00 PM, so extensions stop there too.
+ */
+if (!defined('RESOURCE_CLOSE_TIME')) {
+    define('RESOURCE_CLOSE_TIME', '20:00:00'); // 8:00 PM
+}
+
+/*
+ * Extension rate: PHP 1,500 per hour of additional time (30 minutes = PHP 750).
+ */
+if (!defined('EXTEND_RATE_PER_HOUR')) {
+    define('EXTEND_RATE_PER_HOUR', 1500);
+}
 
 define('TEXTBEE_API_KEY', (string) env('TEXTBEE_API_KEY', ''));
 define('TEXTBEE_DEVICE_ID', (string) env('TEXTBEE_DEVICE_ID', ''));
 define(
     'TEXTBEE_API_URL',
-    (string) env(
-        'TEXTBEE_API_URL',
-        'https://api.textbee.dev/api/v1/gateway/send-sms'
-    )
+    (string) env('TEXTBEE_API_URL', 'https://api.textbee.dev/api/v1/gateway/send-sms')
 );
 
 function normalizePhilippineMobile(string $phone): ?string
@@ -31,18 +38,23 @@ function normalizePhilippineMobile(string $phone): ?string
         return null;
     }
 
-    $phone = preg_replace('/[^\d+]/', '', $phone) ?? '';
+    // Keep digits only so formats like 0912-345-6789, +63 912 345 6789,
+    // and 639123456789 all normalize consistently.
+    $digits = preg_replace('/\D+/', '', $phone) ?? '';
 
-    if (preg_match('/^\+639\d{9}$/', $phone)) {
-        return $phone;
+    // 09XXXXXXXXX -> +639XXXXXXXXX
+    if (preg_match('/^09\d{9}$/', $digits)) {
+        return '+63' . substr($digits, 1);
     }
 
-    if (preg_match('/^639\d{9}$/', $phone)) {
-        return '+' . $phone;
+    // 639XXXXXXXXX -> +639XXXXXXXXX
+    if (preg_match('/^639\d{9}$/', $digits)) {
+        return '+' . $digits;
     }
 
-    if (preg_match('/^09\d{9}$/', $phone)) {
-        return '+63' . substr($phone, 1);
+    // 9XXXXXXXXX -> +639XXXXXXXXX
+    if (preg_match('/^9\d{9}$/', $digits)) {
+        return '+63' . $digits;
     }
 
     return null;
@@ -53,15 +65,17 @@ function sendTextBeeSMS(string $phone, string $message): bool
     $recipient = normalizePhilippineMobile($phone);
 
     if ($recipient === null) {
-        error_log('Smart Parish TextBee SMS skipped: invalid Philippine mobile number.');
+        error_log('Smart Parish TextBee SMS skipped: invalid Philippine mobile number: ' . $phone);
         return false;
     }
 
-    if (
-        TEXTBEE_API_KEY === '' ||
-        TEXTBEE_API_KEY === 'PUT_YOUR_TEXTBEE_API_KEY_HERE'
-    ) {
+    if (TEXTBEE_API_KEY === '' || TEXTBEE_API_KEY === 'PUT_YOUR_TEXTBEE_API_KEY_HERE') {
         error_log('Smart Parish TextBee SMS skipped: API key is not configured.');
+        return false;
+    }
+
+    if (TEXTBEE_DEVICE_ID === '' || TEXTBEE_DEVICE_ID === 'PUT_YOUR_TEXTBEE_DEVICE_ID_HERE') {
+        error_log('Smart Parish TextBee SMS skipped: Device ID is not configured.');
         return false;
     }
 
@@ -72,3805 +86,3592 @@ function sendTextBeeSMS(string $phone, string $message): bool
 
     $payload = [
         'recipients' => [$recipient],
-        'message'    => $message
+        'message'    => $message,
+        'deviceId'   => TEXTBEE_DEVICE_ID
     ];
 
-    if (
-        TEXTBEE_DEVICE_ID !== '' &&
-        TEXTBEE_DEVICE_ID !== 'PUT_YOUR_TEXTBEE_DEVICE_ID_HERE'
-    ) {
-        $payload['deviceId'] = TEXTBEE_DEVICE_ID;
+    $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+    if ($jsonPayload === false) {
+        error_log('Smart Parish TextBee SMS failed: unable to encode JSON payload.');
+        return false;
     }
 
     $ch = curl_init(TEXTBEE_API_URL);
 
+    if ($ch === false) {
+        error_log('Smart Parish TextBee SMS failed: curl_init returned false.');
+        return false;
+    }
+
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT        => 20,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT        => 30,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS      => 3,
         CURLOPT_HTTPHEADER     => [
             'Content-Type: application/json',
             'Accept: application/json',
             'x-api-key: ' . TEXTBEE_API_KEY
         ],
-        CURLOPT_POSTFIELDS     => json_encode(
-            $payload,
-            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-        )
+        CURLOPT_POSTFIELDS     => $jsonPayload
     ]);
 
-    $response = curl_exec($ch);
+    $response  = curl_exec($ch);
     $curlError = curl_error($ch);
-    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErrNo = curl_errno($ch);
+    $httpCode  = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
     curl_close($ch);
 
-    if ($response === false || $curlError !== '') {
-        error_log('Smart Parish TextBee SMS cURL error: ' . $curlError);
+    if ($response === false || $curlErrNo !== 0) {
+        error_log('Smart Parish TextBee SMS cURL error #' . $curlErrNo . ': ' . $curlError);
         return false;
     }
 
-    $decoded = json_decode((string)$response, true);
+    $responseText = trim((string)$response);
+    $decoded = json_decode($responseText, true);
 
     if ($httpCode < 200 || $httpCode >= 300) {
-        $apiError = is_array($decoded)
-            ? (string)($decoded['error'] ?? $decoded['message'] ?? '')
-            : '';
+        $apiError = '';
+
+        if (is_array($decoded)) {
+            $apiError = (string)(
+                $decoded['error'] ??
+                $decoded['message'] ??
+                $decoded['data']['message'] ??
+                ''
+            );
+        }
 
         error_log(
-            'Smart Parish TextBee SMS failed. HTTP ' .
-            $httpCode .
+            'Smart Parish TextBee SMS failed. HTTP ' . $httpCode .
             ($apiError !== '' ? ' - ' . $apiError : '') .
-            ' Response: ' .
-            $response
+            ' Response: ' . $responseText
         );
 
         return false;
     }
+
+    // TextBee may return a normal 2xx HTTP response while the JSON body
+    // reports a failed request. Treat explicit success=false as failure.
+    if (is_array($decoded)) {
+        $explicitSuccess = null;
+
+        if (array_key_exists('success', $decoded)) {
+            $explicitSuccess = (bool)$decoded['success'];
+        } elseif (
+            isset($decoded['data']) &&
+            is_array($decoded['data']) &&
+            array_key_exists('success', $decoded['data'])
+        ) {
+            $explicitSuccess = (bool)$decoded['data']['success'];
+        }
+
+        if ($explicitSuccess === false) {
+            $apiError = (string)(
+                $decoded['error'] ??
+                $decoded['message'] ??
+                $decoded['data']['message'] ??
+                'TextBee returned success=false.'
+            );
+
+            error_log('Smart Parish TextBee SMS rejected: ' . $apiError . ' Response: ' . $responseText);
+
+            return false;
+        }
+    }
+
+    error_log(
+        'Smart Parish TextBee SMS queued successfully for ' . $recipient .
+        '. HTTP ' . $httpCode .
+        ($responseText !== '' ? ' Response: ' . $responseText : '')
+    );
 
     return true;
 }
 
-
-
-
 require_role('admin', 'login.php');
 
-date_default_timezone_set('Asia/Manila');
 $u = current_user();
 
-// Load the GCash details configured in Admin > Payment Settings.
-$pdo->exec("INSERT IGNORE INTO payment_settings(id) VALUES(1)");
-$paymentSettings = $pdo->query("SELECT * FROM payment_settings WHERE id=1")->fetch(PDO::FETCH_ASSOC) ?: [];
+/*
+ * Appointment list mode.
+ * Services and Resources coexist on this page, but are separated by tabs
+ * just like the parishioner's My Appointments page.
+ */
+$view = (($_GET['view'] ?? $_POST['view'] ?? 'services') === 'resources')
+    ? 'resources'
+    : 'services';
+$isResources = $view === 'resources';
 
-function resource_booking_upload(array $file, string $referenceNo): string {
-    if (!isset($file['error']) || $file['error'] !== UPLOAD_ERR_OK) {
-        throw new Exception('Proof of payment is required.');
-    }
-
-    if (($file['size'] ?? 0) > 5 * 1024 * 1024) {
-        throw new Exception('Proof of payment must not exceed 5 MB.');
-    }
-
-    $finfo = new finfo(FILEINFO_MIME_TYPE);
-    $mime = $finfo->file($file['tmp_name']);
-
-    $allowed = [
-        'image/jpeg' => 'jpg',
-        'image/png'  => 'png',
-        'image/webp' => 'webp'
-    ];
-
-    if (!isset($allowed[$mime])) {
-        throw new Exception('Proof of payment must be JPG, JPEG, PNG, or WEBP.');
-    }
-
-    $uploadDir = dirname(__DIR__) . '/uploads/payment_receipts/';
-    if (!is_dir($uploadDir) && !mkdir($uploadDir, 0775, true) && !is_dir($uploadDir)) {
-        throw new Exception('Unable to create the payment receipt upload folder.');
-    }
-
-    $filename = $referenceNo . '-' . bin2hex(random_bytes(5)) . '.' . $allowed[$mime];
-    $target = $uploadDir . $filename;
-
-    if (!move_uploaded_file($file['tmp_name'], $target)) {
-        throw new Exception('Unable to upload the proof of payment.');
-    }
-
-    return 'uploads/payment_receipts/' . $filename;
+function adminAppointmentsUrl(string $view): string
+{
+    return 'appointments.php?view=' . ($view === 'resources' ? 'resources' : 'services');
 }
 
+/*
+ * Payment summary for one appointment row.
+ *
+ * Requires these columns on `appointments`:
+ *   hall_total_amount  DECIMAL(10,2) NULL          (saved by both resources.php booking forms)
+ *   hall_breakdown     TEXT NULL                   (optional: itemized hall charges as JSON)
+ *   extension_amount   DECIMAL(10,2) NOT NULL DEFAULT 0
+ *   office_paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0
+ *
+ * - total      = estimated hall total (hall_total_amount, at least the booking fee)
+ *                + extension_amount.
+ * - onlinePaid = online booking fee. It is deducted from the balance as soon as
+ *                the booking is paid online, unless the payment was rejected/failed.
+ * - officePaid = cash received at the Parish Office
+ * - paid       = onlinePaid + officePaid (never more than total)
+ * - balance    = total - paid
+ */
+function paymentSummary(array $a): array
+{
+    $base  = (float)($a['booking_amount'] ?? 0);          // reservation fee paid online
+    $ext   = (float)($a['extension_amount'] ?? 0);
+    $hallTotal = (float)($a['hall_total_amount'] ?? 0);   // estimated total hall cost saved at booking
+    $hall  = max(0.0, $hallTotal - $base);                // hall charges still to be settled at the office
+    $total = $base + $hall + $ext;
+
+    // Online bookings: the reservation fee is deducted from the balance as soon
+    // as the booking is paid online, unless the payment was rejected or failed.
+    $baseCounted = (($a['payment_method'] ?? '') === 'online')
+                && !in_array((string)($a['payment_status'] ?? ''), ['rejected', 'failed'], true);
+
+    $onlinePaid = $baseCounted ? $base : 0.0;
+    $officePaid = (float)($a['office_paid_amount'] ?? 0);
+
+    $paid = min($onlinePaid + $officePaid, $total);
+    $balance = max(0.0, $total - $paid);
+
+    if ($total <= 0)            { $state = 'none'; }
+    elseif ($balance <= 0.004)  { $state = 'paid'; }
+    elseif ($paid > 0)          { $state = 'partial'; }
+    else                        { $state = 'unpaid'; }
+
+    return compact('base', 'hall', 'ext', 'total', 'paid', 'balance', 'state', 'onlinePaid', 'officePaid');
+}
 
 /*
 |--------------------------------------------------------------------------
-| AJAX: BLOCKED RESOURCE TIMES FOR SELECTED DATE
+| APPOINTMENT ACTIONS
 |--------------------------------------------------------------------------
-| Returns:
-| - active bookings for the selected resource (including 2-hour preparation)
-| - all active Mass schedules for the selected date
-| - parish events for the selected date
 */
-if (
-    $_SERVER['REQUEST_METHOD'] === 'GET' &&
-    ($_GET['ajax'] ?? '') === 'booked_resource_times'
-) {
-    header('Content-Type: application/json; charset=utf-8');
-
-    $resourceId = (int)($_GET['resource_id'] ?? 0);
-    $bookingDate = trim($_GET['date'] ?? '');
-
-    if ($resourceId < 1 || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $bookingDate)) {
-        echo json_encode(['ok' => false, 'bookings' => []]);
-        exit;
-    }
-
-    $blocked = [];
-
-    // Existing bookings for this resource. A hall is blocked beginning
-    // two hours before the booked start time for preparation.
-    $stmt = $pdo->prepare(
-        "SELECT start_time, end_time, status
-         FROM appointments
-         WHERE resource_id=?
-           AND appointment_date=?
-           AND status NOT IN ('completed','rejected','cancelled')
-         ORDER BY start_time ASC"
-    );
-    $stmt->execute([$resourceId, $bookingDate]);
-
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $actualStart = substr((string)$row['start_time'], 0, 5);
-        $prepStart = date('H:i', strtotime($bookingDate . ' ' . $actualStart . ' -2 hours'));
-        $end = substr((string)$row['end_time'], 0, 5);
-        $blocked[] = [
-            'start' => $actualStart,
-            'block_start' => $prepStart,
-            'end' => $end,
-            'start_label' => date('g:i A', strtotime($prepStart)),
-            'end_label' => date('g:i A', strtotime($end)),
-            'status' => ucfirst((string)$row['status']),
-            'type' => 'booking',
-            'label' => 'Existing resource booking (includes 2-hour preparation)'
-        ];
-    }
-
-    // Mass schedules are global blocks for every resource.
-    $weekday = (int)date('w', strtotime($bookingDate)); // 0 Sunday ... 6 Saturday
-    $massStmt = $pdo->prepare(
-        "SELECT title, start_time, end_time
-         FROM mass_schedules
-         WHERE active=1
-           AND ((mass_date = ?) OR (mass_date IS NULL AND weekday = ?))
-         ORDER BY start_time ASC"
-    );
-    $massStmt->execute([$bookingDate, $weekday]);
-    foreach ($massStmt->fetchAll(PDO::FETCH_ASSOC) as $mass) {
-        $blocked[] = [
-            'start' => substr((string)$mass['start_time'], 0, 5),
-            'block_start' => substr((string)$mass['start_time'], 0, 5),
-            'end' => substr((string)$mass['end_time'], 0, 5),
-            'start_label' => date('g:i A', strtotime($mass['start_time'])),
-            'end_label' => date('g:i A', strtotime($mass['end_time'])),
-            'status' => 'Mass',
-            'type' => 'mass',
-            'label' => trim((string)($mass['title'] ?? '')) ?: 'Holy Mass'
-        ];
-    }
-
-    // Parish events are also global blocks for every resource.
-    $eventStmt = $pdo->prepare(
-        "SELECT title, start_time, end_time
-         FROM events
-         WHERE event_date=?
-           AND start_time IS NOT NULL
-           AND end_time IS NOT NULL
-         ORDER BY start_time ASC"
-    );
-    $eventStmt->execute([$bookingDate]);
-    foreach ($eventStmt->fetchAll(PDO::FETCH_ASSOC) as $event) {
-        $blocked[] = [
-            'start' => substr((string)$event['start_time'], 0, 5),
-            'block_start' => substr((string)$event['start_time'], 0, 5),
-            'end' => substr((string)$event['end_time'], 0, 5),
-            'start_label' => date('g:i A', strtotime($event['start_time'])),
-            'end_label' => date('g:i A', strtotime($event['end_time'])),
-            'status' => 'Event',
-            'type' => 'event',
-            'label' => trim((string)($event['title'] ?? '')) ?: 'Parish event'
-        ];
-    }
-
-    usort($blocked, static function (array $a, array $b): int {
-        return strcmp((string)$a['block_start'], (string)$b['block_start']);
-    });
-
-    echo json_encode(['ok' => true, 'bookings' => $blocked], JSON_UNESCAPED_UNICODE);
-    exit;
-}
-
-/**
- * Send a resource-booking status notification to the parishioner.
- * Uses the same notifications table as the regular appointment notifications.
- */
-function send_resource_booking_notification(PDO $pdo, int $appointmentId, string $status, string $adminNote = ''): void {
-    $stmt = $pdo->prepare(
-        "SELECT a.id, a.user_id, a.reference_no, a.appointment_date, a.start_time, a.end_time,
-                a.requestor_name, a.celebration_type, a.email_address, a.contact_number,
-                r.name AS resource_name, u.full_name AS user_name, u.email AS user_email
-         FROM appointments a
-         INNER JOIN resources r ON r.id = a.resource_id
-         LEFT JOIN users u ON u.id = a.user_id
-         WHERE a.id = ?
-           AND a.resource_id IS NOT NULL
-         LIMIT 1"
-    );
-    $stmt->execute([$appointmentId]);
-    $booking = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$booking || empty($booking['user_id'])) {
-        return;
-    }
-
-    $resourceName = trim((string)($booking['resource_name'] ?? 'Resource')) ?: 'Resource';
-    $referenceNo = trim((string)($booking['reference_no'] ?? ''));
-    $dateLabel = !empty($booking['appointment_date'])
-        ? date('F j, Y', strtotime((string)$booking['appointment_date']))
-        : '—';
-    $startLabel = !empty($booking['start_time'])
-        ? date('g:i A', strtotime((string)$booking['start_time']))
-        : '—';
-    $endLabel = !empty($booking['end_time'])
-        ? date('g:i A', strtotime((string)$booking['end_time']))
-        : '—';
-
-    $status = strtolower(trim($status));
-    $statusLabel = ucfirst($status);
-    $title = $resourceName . ' — ' . $statusLabel;
-
-    if ($status === 'approved') {
-        $message =
-            'Your resource booking ' . $referenceNo . ' for ' . $resourceName . " is now approved.\n" .
-            'Schedule: ' . $dateLabel . ', ' . $startLabel . '–' . $endLabel . ".\n" .
-            'Next step: Please follow the parish office instructions and keep your booking reference for your reservation.';
-    } elseif ($status === 'rejected') {
-        $message =
-            'Your resource booking ' . $referenceNo . ' for ' . $resourceName . " is now rejected.\n" .
-            'Schedule: ' . $dateLabel . ', ' . $startLabel . '–' . $endLabel . ".\n" .
-            ($adminNote !== '' ? 'Parish office note: ' . $adminNote . "\n" : '') .
-            'Next step: Review the rejection reason and contact the parish office before submitting another request.';
-    } elseif ($status === 'completed') {
-        $message =
-            'Your resource booking ' . $referenceNo . ' for ' . $resourceName . " has been completed.\n" .
-            'Schedule: ' . $dateLabel . ', ' . $startLabel . '–' . $endLabel . ".\n" .
-            'Thank you for using the parish resource booking service.';
-    } else {
-        $message =
-            'Your resource booking ' . $referenceNo . ' for ' . $resourceName . ' was updated to ' . $statusLabel . '.';
-    }
-
-    $insert = $pdo->prepare(
-        'INSERT INTO notifications (user_id, title, message) VALUES (?, ?, ?)'
-    );
-    $insert->execute([
-        (int)$booking['user_id'],
-        $title,
-        $message
-    ]);
-
-    /*
-    |--------------------------------------------------------------------------
-    | EMAIL NOTIFICATION
-    |--------------------------------------------------------------------------
-    | Prefer the email entered in the resource booking. If it is empty, use
-    | the parishioner's account email, matching the regular appointments flow.
-    */
-    $recipientEmail = trim((string)($booking['email_address'] ?? ''));
-    if ($recipientEmail === '') {
-        $recipientEmail = trim((string)($booking['user_email'] ?? ''));
-    }
-
-    $recipientName = trim((string)($booking['requestor_name'] ?? ''));
-    if ($recipientName === '') {
-        $recipientName = trim((string)($booking['user_name'] ?? 'Parishioner'));
-    }
-
-    if ($recipientEmail !== '' && filter_var($recipientEmail, FILTER_VALIDATE_EMAIL)) {
-        $emailMessage =
-            $message . "\n\n" .
-            'Reference No.: ' . ($referenceNo !== '' ? $referenceNo : '—') . "\n" .
-            'Resource: ' . $resourceName . "\n" .
-            'Celebration: ' . (trim((string)($booking['celebration_type'] ?? '')) ?: '—') . "\n" .
-            'Date: ' . $dateLabel . "\n" .
-            'Time: ' . $startLabel . ' - ' . $endLabel;
-
-        $emailSent = sendEmail(
-            $recipientEmail,
-            $recipientName,
-            $title,
-            $emailMessage
-        );
-
-        // Do not undo the booking status update if Gmail temporarily fails.
-        if (!$emailSent) {
-            error_log(
-                'Smart Parish resource booking email failed for ' .
-                ($referenceNo !== '' ? $referenceNo : ('appointment #' . $appointmentId)) .
-                ' to ' . $recipientEmail
-            );
-        }
-    } else {
-        error_log(
-            'Smart Parish resource booking email skipped: no valid email for ' .
-            ($referenceNo !== '' ? $referenceNo : ('appointment #' . $appointmentId))
-        );
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | TEXTBEE SMS NOTIFICATION
-    |--------------------------------------------------------------------------
-    | Send the SMS ONLY to the contact number entered for this resource booking.
-    | Do not fall back to the parishioner's account/profile number.
-    */
-    $recipientPhone = trim((string)($booking['contact_number'] ?? ''));
-
-    if ($recipientPhone !== '') {
-        $smsMessage =
-            "SMART PARISH\n" .
-            $message . "\n" .
-            'Reference: ' . ($referenceNo !== '' ? $referenceNo : '—');
-
-        $smsSent = sendTextBeeSMS($recipientPhone, $smsMessage);
-
-        // Do not undo the booking status update if TextBee temporarily fails.
-        if (!$smsSent) {
-            error_log(
-                'Smart Parish resource booking SMS failed for ' .
-                ($referenceNo !== '' ? $referenceNo : ('appointment #' . $appointmentId)) .
-                ' to ' . $recipientPhone
-            );
-        }
-    } else {
-        error_log(
-            'Smart Parish resource booking SMS skipped: no booking contact number for ' .
-            ($referenceNo !== '' ? $referenceNo : ('appointment #' . $appointmentId))
-        );
-    }
-}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
     verify_csrf();
-    $action = $_POST['action'] ?? '';
+
     $id = (int)($_POST['id'] ?? 0);
+    $action = $_POST['action'] ?? '';
+    $adminNote = trim($_POST['admin_note'] ?? '');
+    $rejectionAction = trim((string)($_POST['rejection_action'] ?? 'final'));
+    if (!in_array($rejectionAction, ['comply','reschedule','final'], true)) { $rejectionAction = 'final'; }
 
-    if ($action === 'save') {
-        $name = trim($_POST['name'] ?? '');
-        $desc = trim($_POST['description'] ?? '');
-        $cap = max(1, (int)($_POST['capacity'] ?? 1));
-
-        if ($name === '') {
-            flash('error', 'Resource name is required.');
-        } elseif ($id) {
-            $pdo->prepare('UPDATE resources SET name=?, description=?, capacity=? WHERE id=?')
-                ->execute([$name, $desc, $cap, $id]);
-            log_activity($pdo, $u['id'], 'Updated resource', $name);
-            flash('success', 'Resource updated successfully.');
-        } else {
-            $pdo->prepare('INSERT INTO resources(name,description,capacity) VALUES(?,?,?)')
-                ->execute([$name, $desc, $cap]);
-            log_activity($pdo, $u['id'], 'Added resource', $name);
-            flash('success', 'Resource added successfully.');
+    /* OPEN / CREATE APPOINTMENT CONVERSATION */
+    if ($action === 'open_message') {
+        if ($id <= 0) {
+            flash('error', 'Invalid appointment.');
+            redirect(adminAppointmentsUrl($view));
         }
 
-    } elseif ($action === 'book') {
-        $resourceId = (int)($_POST['resource_id'] ?? 0);
-        $celebrationType = trim($_POST['celebration_type'] ?? '');
-        $requestorName = trim($_POST['requestor_name'] ?? '');
-        $contactNumber = trim($_POST['contact_number'] ?? '');
-        $emailAddress = trim($_POST['email_address'] ?? '');
-        $bookingDate = trim($_POST['booking_date'] ?? '');
-        $startTime = trim($_POST['start_time'] ?? '');
-        $endTime = trim($_POST['end_time'] ?? '');
-        $amount = '1000.00';
-        $paymentMethod = 'online';
+        $messageLookup = $pdo->prepare("SELECT id, user_id, reference_no FROM appointments WHERE id = ? LIMIT 1");
+        $messageLookup->execute([$id]);
+        $messageAppointment = $messageLookup->fetch(PDO::FETCH_ASSOC);
 
-        $resourceStmt = $pdo->prepare('SELECT * FROM resources WHERE id=? AND is_deleted=0 LIMIT 1');
-        $resourceStmt->execute([$resourceId]);
-        $resource = $resourceStmt->fetch();
+        if (!$messageAppointment) {
+            flash('error', 'Appointment not found.');
+            redirect(adminAppointmentsUrl($view));
+        }
 
         try {
-            if (!$resource || $resource['status'] !== 'available') {
-                throw new Exception('Please select an available resource.');
-            }
-            if ($celebrationType === '') throw new Exception('Type of celebration is required.');
-            if ($requestorName === '') throw new Exception('Requestor name is required.');
-            if ($contactNumber === '') throw new Exception('Contact number is required.');
-            if (!preg_match('/^\d{11}$/', $contactNumber)) {
-                throw new Exception('Contact number must contain exactly 11 digits.');
-            }
-            if ($emailAddress !== '' && !filter_var($emailAddress, FILTER_VALIDATE_EMAIL)) {
-                throw new Exception('Please enter a valid email address.');
-            }
-            if ($bookingDate === '') throw new Exception('Booking date is required.');
-            if ($startTime === '' || $endTime === '') throw new Exception('Start time and end time are required.');
-            if (strtotime($bookingDate) < strtotime(date('Y-m-d'))) {
-                throw new Exception('You cannot book a resource for a past date.');
-            }
-
-            // Events Hall / resource reservations must be made at least 1 week before.
-            $minimumBookingDate = date('Y-m-d', strtotime('+7 days'));
-            if ($bookingDate < $minimumBookingDate) {
-                throw new Exception('Events Hall/resource bookings must be made at least 1 week before the event.');
-            }
-
-            $start = new DateTime($bookingDate . ' ' . $startTime);
-            $end = new DateTime($bookingDate . ' ' . $endTime);
-            if ($end <= $start) throw new Exception('End time must be later than start time.');
-
-            if ($amount === '' || !is_numeric($amount) || (float)$amount <= 0) {
-                throw new Exception('Please enter a valid payment amount.');
-            }
-
-            /*
-             * MASS / PARISH EVENT CONFLICT:
-             * The hall is considered occupied starting 2 hours before the event
-             * because both halls require preparation time.
-             */
-            $preparationStart = (clone $start)->modify('-2 hours');
-            $blockedStart = $preparationStart->format('H:i:s');
-            $blockedEnd = $end->format('H:i:s');
-
-            if ($mass = mass_conflict($pdo, $bookingDate, $blockedStart, $blockedEnd)) {
-                throw new Exception(
-                    'This schedule, including the 2-hour preparation period, overlaps with ' .
-                    (trim((string)($mass['title'] ?? '')) ?: 'Holy Mass') . ' (' .
-                    date('g:i A', strtotime((string)$mass['start_time'])) . '–' .
-                    date('g:i A', strtotime((string)$mass['end_time'])) .
-                    '). Please choose another time.'
-                );
-            }
-
-            $eventConflict = $pdo->prepare(
-                "SELECT title, start_time, end_time
-                 FROM events
-                 WHERE event_date=?
-                   AND start_time IS NOT NULL
-                   AND end_time IS NOT NULL
-                   AND start_time < ?
-                   AND end_time > ?
-                 ORDER BY start_time ASC
-                 LIMIT 1"
-            );
-            $eventConflict->execute([$bookingDate, $blockedEnd, $blockedStart]);
-            if ($event = $eventConflict->fetch(PDO::FETCH_ASSOC)) {
-                throw new Exception(
-                    'This schedule, including the 2-hour preparation period, overlaps with the parish event "' .
-                    (trim((string)($event['title'] ?? '')) ?: 'Scheduled event') . '" (' .
-                    date('g:i A', strtotime((string)$event['start_time'])) . '–' .
-                    date('g:i A', strtotime((string)$event['end_time'])) . ').'
-                );
-            }
-
-            /*
-             * NO DOUBLE BOOKING:
-             * Keep the same resource/date/time occupied until the existing
-             * booking is completed, rejected, or cancelled.
-             */
-            $conflict = $pdo->prepare(
-                "SELECT id, reference_no, start_time, end_time, status
-                 FROM appointments
-                 WHERE resource_id=?
-                   AND appointment_date=?
-                   AND status NOT IN ('completed','rejected','cancelled')
-                   AND start_time < ?
-                   AND end_time > ?
-                 LIMIT 1"
-            );
-            $conflict->execute([
-                $resourceId,
-                $bookingDate,
-                $blockedEnd,
-                $blockedStart
+            $conversationLookup = $pdo->prepare("
+                SELECT id
+                FROM conversations
+                WHERE appointment_id = ?
+                  AND parishioner_id = ?
+                LIMIT 1
+            ");
+            $conversationLookup->execute([
+                $messageAppointment['id'],
+                $messageAppointment['user_id']
             ]);
 
-            $existingBooking = $conflict->fetch(PDO::FETCH_ASSOC);
+            $conversationId = (int)($conversationLookup->fetchColumn() ?: 0);
 
-            if ($existingBooking) {
-                $busyFrom = date('g:i A', strtotime($existingBooking['start_time']));
-                $busyTo = date('g:i A', strtotime($existingBooking['end_time']));
+            if ($conversationId <= 0) {
+                $createConversation = $pdo->prepare("
+                    INSERT INTO conversations
+                        (parishioner_id, appointment_id, created_at, updated_at)
+                    VALUES
+                        (?, ?, NOW(), NOW())
+                ");
+                $createConversation->execute([
+                    $messageAppointment['user_id'],
+                    $messageAppointment['id']
+                ]);
+                $conversationId = (int)$pdo->lastInsertId();
+            }
+
+            redirect('messages.php?conversation=' . $conversationId);
+
+        } catch (Throwable $messageError) {
+            error_log(
+                'Smart Parish open conversation failed for appointment ' .
+                $messageAppointment['reference_no'] . ': ' .
+                $messageError->getMessage()
+            );
+            flash('error', 'Unable to open the conversation. Make sure messaging.sql has been imported.');
+            redirect(adminAppointmentsUrl($view));
+        }
+    }
+
+    /* DELETE APPOINTMENT */
+    if ($action === 'delete') {
+        if ($id <= 0) { flash('error', 'Invalid appointment.'); redirect(adminAppointmentsUrl($view)); }
+        $lookup = $pdo->prepare("SELECT a.id, a.reference_no, u.full_name AS person FROM appointments a JOIN users u ON u.id = a.user_id WHERE a.id = ? LIMIT 1");
+        $lookup->execute([$id]);
+        $deleteItem = $lookup->fetch(PDO::FETCH_ASSOC);
+        if (!$deleteItem) { flash('error', 'Appointment not found.'); redirect(adminAppointmentsUrl($view)); }
+        try {
+            $pdo->beginTransaction();
+            $tableExists = static function (PDO $pdo, string $table): bool {
+                $check = $pdo->prepare("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?");
+                $check->execute([$table]);
+                return (bool)$check->fetchColumn();
+            };
+            foreach (['baptism_booking_details','wedding_booking_details','mass_intention_details','blessing_booking_details','funeral_booking_details','appointment_history','parish_certificate_records'] as $relatedTable) {
+                if ($tableExists($pdo, $relatedTable)) {
+                    $pdo->prepare("DELETE FROM `$relatedTable` WHERE appointment_id = ?")->execute([$id]);
+                }
+            }
+            $del = $pdo->prepare("DELETE FROM appointments WHERE id = ? LIMIT 1");
+            $del->execute([$id]);
+            if ($del->rowCount() !== 1) { throw new RuntimeException('The appointment could not be deleted.'); }
+            $pdo->commit();
+            log_activity($pdo, $u['id'], 'Appointment deleted', (string)$deleteItem['reference_no'] . ' — ' . (string)$deleteItem['person']);
+            flash('success', 'Appointment ' . (string)$deleteItem['reference_no'] . ' was deleted successfully.');
+        } catch (Throwable $deleteError) {
+            if ($pdo->inTransaction()) { $pdo->rollBack(); }
+            error_log('Smart Parish appointment delete failed for ID ' . $id . ': ' . $deleteError->getMessage());
+            flash('error', 'The appointment could not be deleted because it is still linked to another record.');
+        }
+        redirect(adminAppointmentsUrl($view));
+    }
+
+    /* ADMIN DIRECT RESCHEDULE */
+    if ($action === 'admin_reschedule') {
+        $newDate = trim((string)($_POST['appointment_date'] ?? ''));
+        $newStart = trim((string)($_POST['start_time'] ?? ''));
+        $newEnd = trim((string)($_POST['end_time'] ?? ''));
+        $reason = trim((string)($_POST['reschedule_reason'] ?? ''));
+
+        $lookup = $pdo->prepare("
+            SELECT
+                a.*,
+                s.name AS service_name,
+                r.name AS resource_name,
+                u.full_name AS person,
+                u.id AS parishioner_id
+            FROM appointments a
+            LEFT JOIN services s ON s.id = a.service_id
+            LEFT JOIN resources r ON r.id = a.resource_id
+            JOIN users u ON u.id = a.user_id
+            WHERE a.id = ?
+            LIMIT 1
+        ");
+        $lookup->execute([$id]);
+        $appt = $lookup->fetch(PDO::FETCH_ASSOC);
+
+        if (!$appt) { flash('error','Appointment not found.'); redirect(adminAppointmentsUrl($view)); }
+        if (!in_array((string)$appt['status'], ['pending','resubmitted','scheduled_pending','approved'], true)) { flash('error','This appointment cannot be rescheduled in its current status.'); redirect(adminAppointmentsUrl($view)); }
+        if ($newDate==='' || $newStart==='' || $newEnd==='' || $reason==='') { flash('error','New date, start time, end time, and reason are required.'); redirect(adminAppointmentsUrl($view)); }
+        if ($newEnd <= $newStart) { flash('error','End time must be later than start time.'); redirect(adminAppointmentsUrl($view)); }
+
+        $conflict = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE id<>? AND appointment_date=? AND status IN ('pending','needs_action','resubmitted','rescheduled_pending','scheduled_pending','approved') AND start_time < ? AND end_time > ? AND (service_id=? OR (? IS NOT NULL AND resource_id=?))");
+        $conflict->execute([$id,$newDate,$newEnd,$newStart,$appt['service_id'],$appt['resource_id'],$appt['resource_id']]);
+        if ((int)$conflict->fetchColumn() > 0) { flash('error','The new schedule conflicts with another active booking. Please choose another date or time.'); redirect(adminAppointmentsUrl($view)); }
+
+        $oldDate=(string)$appt['appointment_date']; $oldStart=(string)$appt['start_time']; $oldEnd=(string)$appt['end_time'];
+        try {
+            $pdo->beginTransaction();
+            $pdo->prepare("UPDATE appointments SET previous_appointment_date=?, previous_start_time=?, previous_end_time=?, appointment_date=?, start_time=?, end_time=?, admin_reschedule_reason=?, rescheduled_by=?, rescheduled_at=NOW(), status='rescheduled_pending', admin_note=? WHERE id=?")
+                ->execute([$oldDate,$oldStart,$oldEnd,$newDate,$newStart,$newEnd,$reason,$u['id'],$reason,$id]);
+            $historyNote='Admin rescheduled appointment. Previous: '.date('M j, Y',strtotime($oldDate)).' '.date('g:i A',strtotime($oldStart)).'-'.date('g:i A',strtotime($oldEnd)).'. New: '.date('M j, Y',strtotime($newDate)).' '.date('g:i A',strtotime($newStart)).'-'.date('g:i A',strtotime($newEnd)).'. Reason: '.$reason;
+            $pdo->prepare("INSERT INTO appointment_history(appointment_id,status,note,changed_by) VALUES(?,'rescheduled_pending',?,?)")->execute([$id,$historyNote,$u['id']]);
+            $pdo->prepare("INSERT INTO notifications(user_id,title,message) VALUES(?,'Appointment schedule changed',?)")->execute([$appt['parishioner_id'],'Your '.(($appt['service_name'] ?? '') !== '' ? $appt['service_name'] : ($appt['resource_name'] ?? 'resource')).' appointment '.$appt['reference_no'].' was rescheduled by the parish office. Please review and confirm the new schedule.']);
+            $pdo->commit();
+            log_activity($pdo,$u['id'],'Appointment rescheduled',$appt['reference_no'].' — '.$historyNote);
+            flash('success','Appointment rescheduled. The parishioner must confirm the new schedule.');
+        } catch (Throwable $ex) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            error_log('Admin appointment reschedule failed: '.$ex->getMessage());
+            flash('error','Unable to reschedule the appointment. Please try again.');
+        }
+        redirect(adminAppointmentsUrl($view));
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | EXTEND RESOURCE BOOKING TIME
+    |--------------------------------------------------------------------------
+    | Adds extra minutes to the END of a pending/approved resource booking.
+    | The extra time must not overlap a Mass, a parish event, or another
+    | booking of the same resource (including its 2-hour preparation).
+    | The additional hall charge is stored in appointments.extension_amount,
+    | recorded in the booking notes and sent to the parishioner together with
+    | what was already paid (online / Parish Office) and the remaining balance;
+    | it is settled at the Parish Office.
+    */
+    if ($action === 'extend_booking') {
+        $extraMinutes = (int)($_POST['extra_minutes'] ?? 0);
+
+        try {
+            if (!in_array($extraMinutes, [30, 60, 90, 120], true)) {
+                throw new Exception('Please select additional time. The maximum extension is 2 hours.');
+            }
+
+            $stmt = $pdo->prepare("
+                SELECT a.*, r.name AS resource_name, u.full_name AS person, u.email AS user_email
+                FROM appointments a
+                INNER JOIN resources r ON r.id = a.resource_id
+                JOIN users u ON u.id = a.user_id
+                WHERE a.id = ? AND a.resource_id IS NOT NULL AND a.service_id IS NULL
+                  AND a.status IN ('pending','approved')
+                LIMIT 1
+            ");
+            $stmt->execute([$id]);
+            $bk = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$bk) {
+                throw new Exception('Only pending or approved resource bookings can be extended.');
+            }
+
+            $date     = $bk['appointment_date'];
+            $oldStart = new DateTime($date . ' ' . $bk['start_time']);
+            $oldEnd   = new DateTime($date . ' ' . $bk['end_time']);
+            $newEnd   = (clone $oldEnd)->modify('+' . $extraMinutes . ' minutes');
+
+            if ($newEnd->format('Y-m-d') !== $oldEnd->format('Y-m-d')) {
+                throw new Exception('That time cannot be used or booked because the extension would go past midnight. Cannot extend time, sorry for the inconvenience.');
+            }
+
+            $closeAt = new DateTime($date . ' ' . RESOURCE_CLOSE_TIME);
+            if ($newEnd > $closeAt) {
+                throw new Exception('That time cannot be used or booked because it is past the closing time of ' . $closeAt->format('g:i A') . '. Cannot extend time, sorry for the inconvenience.');
+            }
+
+            $from = $oldEnd->format('H:i:s');
+            $to   = $newEnd->format('H:i:s');
+
+            $sorry = ' Cannot extend time, sorry for the inconvenience.';
+
+            // Mass conflict on the extra time
+            if ($mass = mass_conflict($pdo, $date, $from, $to)) {
+                throw new Exception(
+                    'That time cannot be used or booked because it overlaps with ' .
+                    (trim((string)($mass['title'] ?? '')) ?: 'Holy Mass') .
+                    ' (' . date('g:i A', strtotime((string)$mass['start_time'])) . '–' .
+                    date('g:i A', strtotime((string)$mass['end_time'])) . ').' . $sorry
+                );
+            }
+
+            // Parish event conflict on the extra time
+            $ev = $pdo->prepare("
+                SELECT title, start_time, end_time FROM events
+                WHERE event_date=? AND start_time IS NOT NULL AND end_time IS NOT NULL
+                  AND start_time < ? AND end_time > ?
+                LIMIT 1
+            ");
+            $ev->execute([$date, $to, $from]);
+            if ($event = $ev->fetch(PDO::FETCH_ASSOC)) {
+                throw new Exception(
+                    'That time cannot be used or booked because it overlaps with the parish event "' .
+                    (trim((string)($event['title'] ?? '')) ?: 'Scheduled event') . '" (' .
+                    date('g:i A', strtotime((string)$event['start_time'])) . '–' .
+                    date('g:i A', strtotime((string)$event['end_time'])) . ').' . $sorry
+                );
+            }
+
+            // Another appointment for the same resource on the same day.
+            // The next booking needs its 2-hour preparation, so the extended
+            // end time must be at least 2 hours before that booking starts.
+            $cf = $pdo->prepare("
+                SELECT start_time, end_time FROM appointments
+                WHERE resource_id=? AND appointment_date=? AND id<>?
+                  AND status NOT IN ('completed','rejected','cancelled')
+                  AND TIMESTAMP(appointment_date, start_time) - INTERVAL 2 HOUR < ?
+                  AND TIMESTAMP(appointment_date, end_time) > ?
+                ORDER BY start_time ASC
+                LIMIT 1
+            ");
+            $cf->execute([
+                $bk['resource_id'], $date, $id,
+                $newEnd->format('Y-m-d H:i:s'),
+                $oldEnd->format('Y-m-d H:i:s')
+            ]);
+            if ($other = $cf->fetch(PDO::FETCH_ASSOC)) {
+                $otherStart = new DateTime($date . ' ' . $other['start_time']);
+                $otherRange = date('g:i A', strtotime($other['start_time'])) . '–' . date('g:i A', strtotime($other['end_time']));
+
+                if ($otherStart < $newEnd) {
+                    throw new Exception(
+                        'That time cannot be used or booked because there is already an appointment (' .
+                        $otherRange . ') in the extended time.' . $sorry
+                    );
+                }
 
                 throw new Exception(
-                    'This resource is already booked on ' .
-                    date('F j, Y', strtotime($bookingDate)) .
-                    ' from ' . $busyFrom . ' to ' . $busyTo .
-                    '. This includes the required 2-hour preparation period. Please choose another available time. This schedule can be booked again after the existing booking is completed, rejected, or cancelled.'
+                    'That time cannot be used or booked because the next appointment (' . $otherRange .
+                    ') needs a 2-hour preparation period before it starts.' . $sorry
                 );
             }
 
-            $referenceNo = 'RB-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
-            $receiptPath = resource_booking_upload($_FILES['payment_proof'] ?? [], $referenceNo);
+            // Additional payment: PHP 1,500 per hour of extra time
+            $extraCharge = round((EXTEND_RATE_PER_HOUR / 60) * $extraMinutes, 2);
 
-            try {
-                $pdo->beginTransaction();
+            $hrs = intdiv($extraMinutes, 60);
+            $min = $extraMinutes % 60;
+            $extraLabel = trim(
+                ($hrs ? $hrs . ($hrs === 1 ? ' hour' : ' hours') : '') .
+                ($min ? ' ' . $min . ' minutes' : '')
+            );
+            $summary = 'Additional time: ' . $extraLabel . '. Additional payment: ₱' . number_format($extraCharge, 2) . ' (₱' . number_format(EXTEND_RATE_PER_HOUR) . ' per hour).';
 
-                $stmt = $pdo->prepare(
-                    "INSERT INTO appointments
-                    (reference_no,user_id,service_id,resource_id,requestor_name,contact_number,email_address,
-                     celebration_type,booking_amount,appointment_date,start_time,end_time,notes,status,
-                     payment_method,receipt_path,payment_status)
-                    VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,'pending',?,?,'pending')"
-                );
+            // Payment position after this extension: paid online, paid at the
+            // Parish Office and the remaining balance.
+            $bkAfter = $bk;
+            $bkAfter['extension_amount'] = (float)($bk['extension_amount'] ?? 0) + $extraCharge;
+            $after = paymentSummary($bkAfter);
 
-                $stmt->execute([
-                    $referenceNo,
-                    $u['id'],
-                    $resourceId,
-                    $requestorName,
-                    $contactNumber,
-                    $emailAddress !== '' ? $emailAddress : null,
-                    $celebrationType,
-                    number_format((float)$amount, 2, '.', ''),
-                    $bookingDate,
-                    $start->format('H:i:s'),
-                    $end->format('H:i:s'),
-                    'Resource booking for ' . $resource['name'],
-                    $paymentMethod,
-                    $receiptPath
+            $summary .= ' Paid online: ₱' . number_format($after['onlinePaid'], 2) .
+                        '. Paid at Parish Office: ₱' . number_format($after['officePaid'], 2) .
+                        '. Remaining balance: ₱' . number_format($after['balance'], 2) . '.';
+
+            $pdo->beginTransaction();
+
+            // The charge is stored in extension_amount so it counts toward the payment total.
+            $pdo->prepare("UPDATE appointments SET end_time=?, extension_amount = extension_amount + ?, notes=CONCAT(COALESCE(notes,''), ?) WHERE id=?")
+                ->execute([
+                    $to,
+                    $extraCharge,
+                    "\n[" . date('Y-m-d H:i') . '] Extended by ' . $extraLabel .
+                    ' (new end ' . date('g:i A', strtotime($to)) . '). Additional charge: ₱' .
+                    number_format($extraCharge, 2) . ' - to be paid at the Parish Office.',
+                    $id
                 ]);
 
-                log_activity($pdo, $u['id'], 'Booked resource', $resource['name'] . ' - ' . $referenceNo);
-                $pdo->commit();
-                flash('success', 'Resource booked successfully. Reference: ' . $referenceNo . '. It is now reflected in Booked Appointments below. Payment proof is pending verification.');
-            } catch (Throwable $dbError) {
-                if ($pdo->inTransaction()) $pdo->rollBack();
-                $diskPath = dirname(__DIR__) . '/' . $receiptPath;
-                if (is_file($diskPath)) @unlink($diskPath);
-                throw $dbError;
+            $pdo->prepare("INSERT INTO appointment_history(appointment_id,status,note,changed_by) VALUES(?,?,?,?)")
+                ->execute([$id, $bk['status'], 'Admin extended booking. ' . $summary, $u['id']]);
+
+            $title = $bk['resource_name'] . ' — Extended';
+            $message =
+                'Your resource booking ' . $bk['reference_no'] . ' for ' . $bk['resource_name'] . " has been extended.\n" .
+                'New schedule: ' . date('F j, Y', strtotime($date)) . ', ' .
+                date('g:i A', strtotime($bk['start_time'])) . '–' . date('g:i A', strtotime($to)) . ".\n" .
+                $summary . "\n" .
+                'Please pay the remaining balance at the Parish Office.';
+
+            $pdo->prepare("INSERT INTO notifications(user_id,title,message) VALUES(?,?,?)")
+                ->execute([$bk['user_id'], $title, $message]);
+
+            $pdo->commit();
+
+            log_activity($pdo, $u['id'], 'Extended resource booking', $bk['reference_no'] . ' +' . $extraLabel);
+
+            // Email (does not undo the extension if it fails)
+            $mailTo = trim((string)($bk['email_address'] ?? ''));
+            if ($mailTo === '') { $mailTo = trim((string)($bk['user_email'] ?? '')); }
+            $mailName = trim((string)($bk['requestor_name'] ?? ''));
+            if ($mailName === '') { $mailName = (string)$bk['person']; }
+
+            if ($mailTo !== '' && filter_var($mailTo, FILTER_VALIDATE_EMAIL)) {
+                $mailBody =
+                    $message . "\n\n" .
+                    'Reference No.: ' . $bk['reference_no'] . "\n" .
+                    'Resource: ' . $bk['resource_name'] . "\n" .
+                    'Celebration: ' . (trim((string)($bk['celebration_type'] ?? '')) ?: '—') . "\n" .
+                    'Date: ' . date('F j, Y', strtotime($date)) . "\n" .
+                    'Time: ' . date('g:i A', strtotime($bk['start_time'])) . ' - ' . date('g:i A', strtotime($to));
+
+                if (!sendEmail($mailTo, $mailName, $title, $mailBody)) {
+                    error_log('Smart Parish extend email failed for ' . $bk['reference_no'] . ' to ' . $mailTo);
+                }
             }
 
+            // SMS only to the contact number entered on this resource booking
+            $phone = trim((string)($bk['contact_number'] ?? ''));
+            if ($phone !== '') {
+                if (!sendTextBeeSMS($phone, "SMART PARISH\n" . $message . "\nReference: " . $bk['reference_no'])) {
+                    error_log('Smart Parish extend SMS failed for ' . $bk['reference_no'] . ' to ' . $phone);
+                }
+            } else {
+                error_log('Smart Parish extend SMS skipped: no booking contact number for ' . $bk['reference_no']);
+            }
+
+            flash('success', 'Booking extended by ' . $extraLabel . '. ' . $summary);
         } catch (Throwable $e) {
+            if ($pdo->inTransaction()) { $pdo->rollBack(); }
             flash('error', $e->getMessage());
         }
 
-    } elseif ($action === 'approve_booking' && $id) {
-        $stmt = $pdo->prepare(
-            "UPDATE appointments
-             SET status='approved',
-                 admin_note=NULL
-             WHERE id=?
-               AND resource_id IS NOT NULL
-               AND status='pending'"
-        );
-        $stmt->execute([$id]);
+        redirect(adminAppointmentsUrl($view));
+    }
 
-        if ($stmt->rowCount()) {
-            send_resource_booking_notification($pdo, $id, 'approved');
-            log_activity($pdo, $u['id'], 'Approved resource booking', 'Appointment #' . $id);
-            flash('success', 'Resource booking approved successfully.');
-        } else {
-            flash('error', 'The booking could not be approved or is no longer pending.');
+    /*
+    |--------------------------------------------------------------------------
+    | RECORD PAYMENT RECEIVED AT THE PARISH OFFICE
+    |--------------------------------------------------------------------------
+    | Adds the received amount to appointments.office_paid_amount. The amount
+    | cannot exceed the remaining balance.
+    */
+    if ($action === 'record_payment') {
+        $amount = round((float)($_POST['amount'] ?? 0), 2);
+
+        $q = $pdo->prepare("SELECT * FROM appointments WHERE id = ? LIMIT 1");
+        $q->execute([$id]);
+        $row = $q->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row) {
+            flash('error', 'Appointment not found.');
+            redirect(adminAppointmentsUrl($view));
+        }
+        if (in_array((string)$row['status'], ['rejected', 'cancelled'], true)) {
+            flash('error', 'Payments cannot be recorded for a rejected or cancelled appointment.');
+            redirect(adminAppointmentsUrl($view));
         }
 
-    } elseif ($action === 'reject_booking' && $id) {
-        $reason = trim($_POST['rejection_reason'] ?? '');
+        $ps = paymentSummary($row);
 
-        if ($reason === '') {
-            flash('error', 'Please enter a reason for rejection.');
-        } else {
-            $stmt = $pdo->prepare(
-                "UPDATE appointments
-                 SET status='rejected',
-                     admin_note=?
-                 WHERE id=?
-                   AND resource_id IS NOT NULL
-                   AND status='pending'"
-            );
-            $stmt->execute([$reason, $id]);
-
-            if ($stmt->rowCount()) {
-                send_resource_booking_notification($pdo, $id, 'rejected', $reason);
-                log_activity($pdo, $u['id'], 'Rejected resource booking', 'Appointment #' . $id . ' - ' . $reason);
-                flash('success', 'Resource booking rejected.');
-            } else {
-                flash('error', 'The booking could not be rejected or is no longer pending.');
-            }
-        }
-
-    } elseif ($action === 'complete_booking' && $id) {
-        $stmt = $pdo->prepare(
-            "UPDATE appointments
-             SET status='completed'
-             WHERE id=?
-               AND resource_id IS NOT NULL
-               AND status='approved'"
-        );
-        $stmt->execute([$id]);
-
-        if ($stmt->rowCount()) {
-            send_resource_booking_notification($pdo, $id, 'completed');
-            log_activity($pdo, $u['id'], 'Completed resource booking', 'Appointment #' . $id);
-            flash('success', 'Resource booking marked as completed. The schedule is available for booking again.');
-        } else {
-            flash('error', 'Only an approved resource booking can be marked as completed.');
-        }
-
-    } elseif ($action === 'delete_booking' && $id) {
-        $bookingStmt = $pdo->prepare(
-            "SELECT a.reference_no, r.name AS resource_name
-             FROM appointments a
-             LEFT JOIN resources r ON r.id=a.resource_id
-             WHERE a.id=? AND a.resource_id IS NOT NULL AND a.service_id IS NULL
-             LIMIT 1"
-        );
-        $bookingStmt->execute([$id]);
-        $bookingToDelete = $bookingStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$bookingToDelete) {
-            flash('error', 'Resource booking not found or it has already been deleted.');
+        if ($ps['total'] <= 0) {
+            flash('error', 'This appointment has no amount to pay.');
+        } elseif ($amount <= 0 || $amount > $ps['balance'] + 0.004) {
+            flash('error', 'Enter an amount between ₱0.01 and the remaining balance of ₱' . number_format($ps['balance'], 2) . '.');
         } else {
             try {
                 $pdo->beginTransaction();
 
-                try {
-                    $pdo->prepare('DELETE FROM appointment_history WHERE appointment_id=?')->execute([$id]);
-                } catch (Throwable $ignored) {
-                    // appointment_history is optional.
-                }
+                $pdo->prepare("UPDATE appointments SET office_paid_amount = office_paid_amount + ? WHERE id = ?")
+                    ->execute([$amount, $id]);
 
-                $deleteStmt = $pdo->prepare(
-                    'DELETE FROM appointments WHERE id=? AND resource_id IS NOT NULL AND service_id IS NULL LIMIT 1'
-                );
-                $deleteStmt->execute([$id]);
+                $newBalance = max(0, $ps['balance'] - $amount);
+                $note = 'Payment recorded at Parish Office: ₱' . number_format($amount, 2) .
+                        '. Remaining balance: ₱' . number_format($newBalance, 2) . '.';
 
-                if ($deleteStmt->rowCount() !== 1) {
-                    throw new RuntimeException('The resource booking could not be deleted.');
-                }
+                $pdo->prepare("INSERT INTO appointment_history(appointment_id,status,note,changed_by) VALUES(?,?,?,?)")
+                    ->execute([$id, $row['status'], $note, $u['id']]);
+
+                $pdo->prepare("INSERT INTO notifications(user_id,title,message) VALUES(?,?,?)")
+                    ->execute([
+                        $row['user_id'],
+                        $newBalance <= 0.004 ? 'Payment completed' : 'Payment received',
+                        'Parish office received ₱' . number_format($amount, 2) . ' for ' . $row['reference_no'] . '. ' .
+                        ($newBalance <= 0.004 ? 'Your booking is now fully paid.' : 'Remaining balance: ₱' . number_format($newBalance, 2) . '.')
+                    ]);
 
                 $pdo->commit();
-                log_activity(
-                    $pdo,
-                    $u['id'],
-                    'Deleted resource booking',
-                    ($bookingToDelete['reference_no'] ?: ('Appointment #' . $id)) .
-                    ' - ' . ($bookingToDelete['resource_name'] ?: 'Resource')
-                );
-                flash('success', 'Resource booking deleted successfully.');
-            } catch (Throwable $deleteError) {
-                if ($pdo->inTransaction()) $pdo->rollBack();
-                error_log('Resource booking delete failed for appointment #' . $id . ': ' . $deleteError->getMessage());
-                flash('error', 'The resource booking could not be deleted because it is still linked to another record.');
+                log_activity($pdo, $u['id'], 'Payment recorded', $row['reference_no'] . ' ₱' . number_format($amount, 2));
+                flash('success', $note);
+            } catch (Throwable $ex) {
+                if ($pdo->inTransaction()) { $pdo->rollBack(); }
+                error_log('Record payment failed: ' . $ex->getMessage());
+                flash('error', 'Unable to record the payment. Please try again.');
             }
         }
+        redirect(adminAppointmentsUrl($view));
+    }
 
-    } elseif ($action === 'toggle' && $id) {
-        $pdo->prepare("UPDATE resources SET status=IF(status='available','unavailable','available') WHERE id=? AND is_deleted=0")
-            ->execute([$id]);
+    $allowed = [
+        'approve'  => 'approved',
+        'reject'   => 'rejected',
+        'complete' => 'completed'
+    ];
 
-    } elseif ($action === 'delete' && $id) {
-        /*
-        |--------------------------------------------------------------------------
-        | SOFT DELETE RESOURCE
-        |--------------------------------------------------------------------------
-        | Hide the resource from the Resources page and prevent new bookings,
-        | but keep the database row so appointment history, requestor details,
-        | payments, and uploaded payment proofs remain intact.
-        */
-        $resourceStmt = $pdo->prepare('SELECT name FROM resources WHERE id=? AND is_deleted=0 LIMIT 1');
-        $resourceStmt->execute([$id]);
-        $resourceToDelete = $resourceStmt->fetch();
+    /*
+    |--------------------------------------------------------------------------
+    | VERIFY ONLINE PAYMENT
+    |--------------------------------------------------------------------------
+    */
 
-        if (!$resourceToDelete) {
-            flash('error', 'Resource not found or it has already been deleted.');
+    if ($action === 'verify_payment') {
+
+        $s = $pdo->prepare("
+            SELECT *
+            FROM appointments
+            WHERE id = ?
+            AND payment_method = 'online'
+            AND receipt_path IS NOT NULL
+        ");
+        $s->execute([$id]);
+        $pay = $s->fetch();
+
+        if ($pay) {
+
+            $pdo->prepare("
+                UPDATE appointments
+                SET payment_status = 'verified',
+                    payment_verified_at = NOW(),
+                    payment_verified_by = ?
+                WHERE id = ?
+            ")->execute([$u['id'], $id]);
+
+            $pdo->prepare("
+                INSERT INTO notifications
+                (user_id, title, message)
+                VALUES (?, ?, ?)
+            ")->execute([
+                $pay['user_id'],
+                'Payment verified',
+                'Your payment receipt for appointment ' .
+                $pay['reference_no'] .
+                ' has been verified by the parish office. Next step: Await appointment approval.'
+            ]);
+
+            log_activity($pdo, $u['id'], 'Online payment verified', $pay['reference_no']);
+
+            flash('success', 'Payment receipt verified.');
+
         } else {
-            $pdo->prepare(
-                "UPDATE resources
-                 SET is_deleted=1,
-                     status='unavailable'
-                 WHERE id=?"
-            )->execute([$id]);
 
+            flash('error', 'No online payment receipt was found.');
+        }
+
+        redirect(adminAppointmentsUrl($view));
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | APPROVE / REJECT / COMPLETE
+    |--------------------------------------------------------------------------
+    */
+
+    if (isset($allowed[$action])) {
+
+        $s = $pdo->prepare("
+            SELECT
+                a.*,
+                u.full_name AS person,
+                u.email AS user_email,
+                s.name AS service_name,
+                r.name AS resource_name
+            FROM appointments a
+            JOIN users u
+                ON u.id = a.user_id
+            LEFT JOIN services s
+                ON s.id = a.service_id
+            LEFT JOIN resources r
+                ON r.id = a.resource_id
+            WHERE a.id = ?
+        ");
+        $s->execute([$id]);
+        $a = $s->fetch();
+
+        if ($a) {
+
+            // REQUIRE REJECTION REASON
+            if ($action === 'reject' && $adminNote === '') {
+                flash('error', 'A rejection reason is required before rejecting an appointment.');
+                redirect(adminAppointmentsUrl($view));
+            }
+
+            // ONLINE PAYMENT MUST BE VERIFIED
+            if (
+                $action === 'approve' &&
+                $a['payment_method'] === 'online' &&
+                $a['payment_status'] !== 'verified'
+            ) {
+                flash('error', 'Verify the online payment receipt before approving this booking.');
+                redirect(adminAppointmentsUrl($view));
+            }
+
+            // CHECK RESOURCE CONFLICT
+            if ($action === 'approve' && $a['resource_id']) {
+
+                $c = $pdo->prepare("
+                    SELECT COUNT(*)
+                    FROM appointments
+                    WHERE id <> ?
+                    AND resource_id = ?
+                    AND appointment_date = ?
+                    AND status = 'approved'
+                    AND start_time < ?
+                    AND end_time > ?
+                ");
+
+                $c->execute([
+                    $id,
+                    $a['resource_id'],
+                    $a['appointment_date'],
+                    $a['end_time'],
+                    $a['start_time']
+                ]);
+
+                if ($c->fetchColumn()) {
+                    flash('error', 'Conflict detected: this resource already has an approved appointment in that time range.');
+                    redirect(adminAppointmentsUrl($view));
+                }
+            }
+
+            // UPDATE STATUS
+            $status = $allowed[$action];
+
+            // A rejection can either be final or returned to the parishioner for action.
+            if ($action === 'reject' && in_array($rejectionAction, ['comply','reschedule'], true)) {
+                $status = 'needs_action';
+            }
+
+            $noteToStore =
+                $action === 'reject'
+                    ? $adminNote
+                    : ($adminNote !== '' ? $adminNote : null);
+
+            // Persist the parishioner's permitted next step so the parishioner
+            // resource-details page can show the correct comply/reschedule form.
+            $storedRejectionAction = $action === 'reject' ? $rejectionAction : null;
+
+            $pdo->prepare("
+                UPDATE appointments
+                SET status = ?,
+                    admin_note = ?,
+                    rejection_action = ?
+                WHERE id = ?
+            ")->execute([$status, $noteToStore, $storedRejectionAction, $id]);
+
+            // CERTIFICATE ARCHIVE WHEN COMPLETED
+            if ($action === 'complete' && !empty($a['service_id'])) {
+
+                require_once __DIR__ . '/includes/certificate-archive.php';
+
+                $pdo->exec("
+                    CREATE TABLE IF NOT EXISTS parish_certificate_records (
+                        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                        appointment_id BIGINT UNSIGNED NULL UNIQUE,
+                        category VARCHAR(25) NOT NULL,
+                        person_name VARCHAR(245) NOT NULL,
+                        secondary_name VARCHAR(245) NULL,
+                        event_date DATE NULL,
+                        reference_no VARCHAR(100) NULL,
+                        details_json LONGTEXT NOT NULL,
+                        reviewed_at DATETIME NULL,
+                        reviewed_by BIGINT UNSIGNED NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        INDEX(category, person_name)
+                    )
+                    ENGINE=InnoDB
+                    DEFAULT CHARSET=utf8mb4
+                ");
+
+                $info = $pdo->prepare("
+                    SELECT
+                        a.id,
+                        a.reference_no,
+                        a.appointment_date,
+                        a.start_time,
+                        a.end_time,
+                        u.full_name AS person,
+                        s.name AS service_name
+                    FROM appointments a
+                    JOIN users u
+                        ON u.id = a.user_id
+                    JOIN services s
+                        ON s.id = a.service_id
+                    WHERE a.id = ?
+                ");
+                $info->execute([$id]);
+                $item = $info->fetch();
+
+                if ($item) {
+                    capture_certificate($pdo, $item);
+                }
+            }
+
+            // APPOINTMENT HISTORY
+            $pdo->prepare("
+                INSERT INTO appointment_history
+                (appointment_id, status, note, changed_by)
+                VALUES (?, ?, ?, ?)
+            ")->execute([$id, $status, $noteToStore, $u['id']]);
+
+            // NOTIFICATION
+            [$notificationTitle, $message] =
+                parish_appointment_notification($pdo, $a, $status, $noteToStore);
+
+            $pdo->prepare("
+                INSERT INTO notifications
+                (user_id, title, message)
+                VALUES (?, ?, ?)
+            ")->execute([$a['user_id'], $notificationTitle, $message]);
+
+            /*
+            |--------------------------------------------------------------------------
+            | EMAIL NOTIFICATION
+            |--------------------------------------------------------------------------
+            */
+
+            // Prefer the email entered for this appointment,
+            // fall back to the parishioner's account email.
+            $recipientEmail = trim((string)($a['email_address'] ?? ''));
+
+            if ($recipientEmail === '') {
+                $recipientEmail = trim((string)($a['user_email'] ?? ''));
+            }
+
+            // Prefer the requestor name entered in the booking.
+            $recipientName = trim((string)($a['requestor_name'] ?? ''));
+
+            if ($recipientName === '') {
+                $recipientName = trim((string)($a['person'] ?? 'Parishioner'));
+            }
+
+            if ($recipientEmail !== '' && filter_var($recipientEmail, FILTER_VALIDATE_EMAIL)) {
+
+                $emailSubject = $notificationTitle;
+
+                $emailMessage =
+                    $message . "\n\n" .
+                    "Reference No.: " . $a['reference_no'] . "\n" .
+                    "Service: " . (($a['service_name'] ?? '') !== '' ? $a['service_name'] : ($a['resource_name'] ?? 'Parish Resource')) . "\n" .
+                    "Date: " . date('F j, Y', strtotime($a['appointment_date'])) . "\n" .
+                    "Time: " . date('g:i A', strtotime($a['start_time'])) .
+                    " - " .
+                    date('g:i A', strtotime($a['end_time']));
+
+                $emailSent = sendEmail($recipientEmail, $recipientName, $emailSubject, $emailMessage);
+
+                // Do not undo the appointment update if Gmail temporarily fails.
+                if (!$emailSent) {
+                    error_log(
+                        'Smart Parish email failed for appointment ' .
+                        $a['reference_no'] . ' to ' . $recipientEmail
+                    );
+                }
+
+            } else {
+
+                error_log('Smart Parish email skipped: no valid email for appointment ' . $a['reference_no']);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | TEXTBEE SMS NOTIFICATION
+            |--------------------------------------------------------------------------
+            | Contact numbers are stored in each service's detail table, not in the
+            | main appointments table. Resource bookings store it in
+            | appointments.contact_number.
+            */
+            $recipientPhone = '';
+
+            $serviceName = strtolower(trim((string)($a['service_name'] ?? '')));
+
+            try {
+                if ($serviceName === 'baptism') {
+                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM baptism_booking_details WHERE appointment_id = ? LIMIT 1");
+                } elseif ($serviceName === 'wedding') {
+                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM wedding_booking_details WHERE appointment_id = ? LIMIT 1");
+                } elseif ($serviceName === 'mass intention') {
+                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM mass_intention_details WHERE appointment_id = ? LIMIT 1");
+                } elseif ($serviceName === 'blessing') {
+                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM blessing_booking_details WHERE appointment_id = ? LIMIT 1");
+                } elseif ($serviceName === 'funeral') {
+                    $phoneQuery = $pdo->prepare("SELECT kin_phone FROM funeral_booking_details WHERE appointment_id = ? LIMIT 1");
+                } else {
+                    $phoneQuery = null;
+                }
+
+                if ($phoneQuery !== null) {
+                    $phoneQuery->execute([$a['id']]);
+                    $recipientPhone = trim((string)($phoneQuery->fetchColumn() ?: ''));
+                }
+
+            } catch (Throwable $phoneError) {
+                error_log(
+                    'Smart Parish appointment phone lookup failed for ' .
+                    $a['reference_no'] . ': ' . $phoneError->getMessage()
+                );
+            }
+
+            // Resource bookings keep the number on the appointment itself.
+            if ($recipientPhone === '' && !empty($a['resource_id'])) {
+                $recipientPhone = trim((string)($a['contact_number'] ?? ''));
+            }
+
+            // Optional fallback for custom/general services.
+            if ($recipientPhone === '' && empty($a['resource_id'])) {
+                try {
+                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM users WHERE id = ? LIMIT 1");
+                    $phoneQuery->execute([$a['user_id']]);
+                    $recipientPhone = trim((string)($phoneQuery->fetchColumn() ?: ''));
+                } catch (Throwable $ignored) {
+                    // Do not interrupt the update if the profile has no contact_number column.
+                }
+            }
+
+            $smsStatusLabel = match ($status) {
+                'approved'  => 'approved',
+                'rejected'  => 'rejected',
+                'completed' => 'completed',
+                default     => $status
+            };
+
+            $smsMessage =
+                'Smart Parish: Your ' .
+                (($a['service_name'] ?? '') !== '' ? $a['service_name'] : ($a['resource_name'] ?? 'parish resource')) .
+                ' appointment ' .
+                $a['reference_no'] .
+                ' is now ' .
+                $smsStatusLabel .
+                '.';
+
+            if ($status === 'approved') {
+                $smsMessage .=
+                    ' Schedule: ' .
+                    date('M j, Y', strtotime($a['appointment_date'])) .
+                    ', ' .
+                    date('g:i A', strtotime($a['start_time'])) .
+                    '-' .
+                    date('g:i A', strtotime($a['end_time'])) .
+                    '. Please log in to Smart Parish for details.';
+            } elseif ($status === 'rejected') {
+                $smsMessage .= ' Please log in to Smart Parish to view the reason and next steps.';
+            } elseif ($status === 'completed') {
+                $smsMessage .= ' Thank you. Please log in to Smart Parish for details.';
+            } else {
+                $smsMessage .= ' Please log in to Smart Parish for details.';
+            }
+
+            $smsSent = false;
+
+            if ($recipientPhone !== '') {
+
+                $smsSent = sendTextBeeSMS($recipientPhone, $smsMessage);
+
+                if (!$smsSent) {
+                    error_log(
+                        'Smart Parish appointment SMS failed for ' .
+                        $a['reference_no'] . ' to ' . $recipientPhone
+                    );
+                }
+
+            } else {
+
+                error_log('Smart Parish appointment SMS skipped: no mobile number for ' . $a['reference_no']);
+            }
+
+            // ACTIVITY LOG
             log_activity(
                 $pdo,
                 $u['id'],
-                'Deleted resource',
-                $resourceToDelete['name'] . ' (soft deleted; booking history preserved)'
+                'Appointment ' . $status,
+                $a['reference_no'] .
+                ($action === 'reject' ? ' — Reason: ' . $adminNote : '')
             );
 
-            flash('success', 'Resource deleted successfully. Existing booking history and payment records were preserved.');
+            // SUCCESS MESSAGE
+            $baseSuccessMessage =
+                $action === 'reject'
+                    ? ($status === 'needs_action' ? 'Appointment returned to the parishioner for action.' : 'Appointment rejected and the reason was sent to the parishioner.')
+                    : 'Appointment updated.';
+
+            flash(
+                'success',
+                $baseSuccessMessage .
+                ($smsSent
+                    ? ' SMS notification queued.'
+                    : ' SMS notification was not sent; check TextBee or the mobile number.')
+            );
         }
     }
 
-    redirect('resources.php');
+    redirect(adminAppointmentsUrl($view));
 }
 
-$rows = $pdo->query(
-    "SELECT r.*,
-       (SELECT COUNT(*) FROM appointments a WHERE a.resource_id=r.id AND a.appointment_date=CURDATE() AND a.status='approved') AS today_count,
-       (SELECT COUNT(*) FROM appointments a WHERE a.resource_id=r.id) AS total_count
-     FROM resources r
-     WHERE r.is_deleted=0
-     ORDER BY r.name"
-)->fetchAll();
+/*
+|--------------------------------------------------------------------------
+| LOAD APPOINTMENTS
+|--------------------------------------------------------------------------
+*/
 
-$resourceBookings = $pdo->query(
-    "SELECT a.*, r.name AS resource_name
-     FROM appointments a
-     INNER JOIN resources r ON r.id=a.resource_id
-     WHERE a.resource_id IS NOT NULL AND a.service_id IS NULL
-     ORDER BY a.created_at DESC"
-)->fetchAll();
+/*
+ * Show a one-time in-page alert to the admin when a parishioner accepts
+ * an admin-proposed schedule. The parishioner-side acceptance handler
+ * creates this notification for every admin account.
+ */
+$rescheduleAcceptedNotice = null;
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    try {
+        $noticeQuery = $pdo->prepare("
+            SELECT id, title, message, created_at
+            FROM notifications
+            WHERE user_id = ?
+              AND is_read = 0
+              AND title = 'Reschedule accepted'
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+        ");
+        $noticeQuery->execute([$u['id']]);
+        $rescheduleAcceptedNotice = $noticeQuery->fetch(PDO::FETCH_ASSOC) ?: null;
+
+        if ($rescheduleAcceptedNotice) {
+            $markNoticeRead = $pdo->prepare("
+                UPDATE notifications
+                SET is_read = 1
+                WHERE id = ? AND user_id = ?
+            ");
+            $markNoticeRead->execute([
+                $rescheduleAcceptedNotice['id'],
+                $u['id']
+            ]);
+        }
+    } catch (Throwable $noticeError) {
+        error_log('Smart Parish admin reschedule-accepted notification display failed: ' . $noticeError->getMessage());
+    }
+}
+
+$q = trim((string)($_GET['q'] ?? ''));
+$status = ''; // Filtering is handled by the visible Status dropdown.
+
+$sql = "
+    SELECT
+        a.*,
+        s.name AS service_name,
+        r.name AS resource_name,
+        u.full_name AS person,
+        u.email
+    FROM appointments a
+    LEFT JOIN services s
+        ON s.id = a.service_id
+    LEFT JOIN resources r
+        ON r.id = a.resource_id
+    JOIN users u
+        ON u.id = a.user_id
+    WHERE 1
+";
+
+$params = [];
+
+/* Keep Services and Resources in the same page, but show one list at a time. */
+if ($isResources) {
+    $sql .= " AND a.resource_id IS NOT NULL AND a.service_id IS NULL";
+} else {
+    $sql .= " AND a.service_id IS NOT NULL";
+}
+
+if ($q !== '') {
+    $sql .= "
+        AND (
+            a.reference_no LIKE ?
+            OR u.full_name LIKE ?
+            OR COALESCE(s.name, '') LIKE ?
+            OR COALESCE(r.name, '') LIKE ?
+            OR COALESCE(a.celebration_type, '') LIKE ?
+        )
+    ";
+    $like = "%$q%";
+    array_push($params, $like, $like, $like, $like, $like);
+}
+
+$allowedStatuses = [
+    'pending',
+    'needs_action',
+    'resubmitted',
+    'rescheduled_pending',
+    'scheduled_pending',
+    'approved',
+    'rejected',
+    'completed',
+    'cancelled'
+];
+
+if (in_array($status, $allowedStatuses, true)) {
+    $sql .= " AND a.status = ?";
+    $params[] = $status;
+}
+
+/*
+ * First come, first served:
+ * active bookings are queued oldest first.
+ * Historical/final bookings remain below them, newest first.
+ */
+$sql .= "
+    ORDER BY
+        CASE
+            WHEN a.status IN (
+                'pending',
+                'needs_action',
+                'resubmitted',
+                'rescheduled_pending',
+                'scheduled_pending',
+                'approved'
+            ) THEN 0
+            ELSE 1
+        END ASC,
+        CASE
+            WHEN a.status IN (
+                'pending',
+                'needs_action',
+                'resubmitted',
+                'rescheduled_pending',
+                'scheduled_pending',
+                'approved'
+            ) THEN a.id
+        END ASC,
+        CASE
+            WHEN a.status NOT IN (
+                'pending',
+                'needs_action',
+                'resubmitted',
+                'rescheduled_pending',
+                'scheduled_pending',
+                'approved'
+            ) THEN a.id
+        END DESC
+";
+
+$s = $pdo->prepare($sql);
+$s->execute($params);
+$rows = $s->fetchAll();
+
+/* Counts shown on the switch buttons. */
+$countServices = (int)$pdo->query(
+    "SELECT COUNT(*) FROM appointments WHERE service_id IS NOT NULL"
+)->fetchColumn();
+
+$countResources = (int)$pdo->query(
+    "SELECT COUNT(*) FROM appointments
+     WHERE resource_id IS NOT NULL AND service_id IS NULL"
+)->fetchColumn();
+
 ?>
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Resources</title>
-<link rel="stylesheet" href="../assets/css/style.css?v=resource-booking-wizard-20261014">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Appointments</title>
+<link rel="stylesheet" href="../assets/css/style.css">
+
 <style>
-:root{--ivory:#FFF9ED;--gold:#D4AF37;--soft:#E7CF82;--brown:#3B2A1F;--brown2:#5A4030;--cream:#F6E8C8;--white:#FFFEFA}
-body.modal-open{overflow:hidden}
-.resource-card-actions{display:flex;gap:8px;flex-wrap:wrap}
-.resource-book-btn{background:var(--gold)!important;color:var(--brown)!important;border-color:var(--gold)!important}
-.resource-modal,.booking-modal{position:fixed;inset:0;z-index:6000;display:none;align-items:center;justify-content:center;padding:22px;background:rgba(59,42,31,.30);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
-.resource-modal.open,.booking-modal.open{display:flex}
-.resource-modal-dialog,.booking-modal-dialog{width:min(780px,calc(100vw - 32px));max-height:calc(100dvh - 44px);overflow:auto;background:var(--white);border:1px solid var(--soft);border-radius:24px;padding:26px;box-shadow:0 28px 80px rgba(59,42,31,.22)}
-.resource-modal-head,.booking-modal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px}
-.resource-modal-close{width:40px;height:40px;border:0;border-radius:50%;background:var(--cream);font-size:24px;cursor:pointer;color:var(--brown)}
-.form-grid,.step-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
-.full{grid-column:1/-1}
-.modal-actions,.wizard-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
-.booking-resource-info{display:flex;justify-content:space-between;gap:15px;padding:13px 16px;margin-bottom:18px;background:var(--ivory);border:1px solid var(--soft);border-radius:14px}
-.required-star{color:#b42318}
-.booking-steps{display:flex;align-items:center;margin:8px 0 24px;border-bottom:1px solid #eadfc7;padding-bottom:16px;overflow-x:auto}
-.booking-step{display:flex;align-items:center;gap:10px;white-space:nowrap;color:#7b6a57}
-.booking-step:not(:last-child){flex:1}
-.booking-step:not(:last-child)::after{content:"";height:1px;background:#ddd0b8;flex:1;margin:0 14px;min-width:25px}
-.step-number{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#f1eadf;font-weight:800}
-.booking-step.active{color:var(--brown);font-weight:800}.booking-step.active .step-number{background:#152235;color:#fff}
-.booking-step.done .step-number{background:var(--gold);color:var(--brown)}
-.wizard-panel{display:none}.wizard-panel.active{display:block}
-.wizard-panel h3{margin:0 0 16px;color:var(--brown)}
-.payment-reminder{padding:13px 15px;border-radius:13px;background:#fff7db;border:1px solid var(--soft);color:#755719;font-size:13px;line-height:1.5}
-.upload-box{display:block;padding:20px;border:2px dashed var(--soft);border-radius:16px;background:var(--ivory);cursor:pointer;text-align:center}
-.upload-box input{margin-top:12px;max-width:100%}.upload-box strong{display:block;color:var(--brown);margin-bottom:4px}.upload-box small{color:#766b5f}
-.proof-preview{display:none;margin-top:12px}.proof-preview img{display:block;max-width:100%;max-height:230px;margin:auto;border-radius:12px;border:1px solid var(--soft)}
-.online-payment-card{grid-column:1/-1;padding:20px;border:1px solid var(--soft);border-radius:16px;background:linear-gradient(180deg,#fffdf8 0%,var(--ivory) 100%);text-align:center}
-.online-payment-card h4{margin:0 0 6px;color:var(--brown);font-size:18px}
-.online-payment-card .payment-subtext{margin:0 0 15px;color:#766b5f;font-size:13px;line-height:1.5}
-.online-payment-account{display:flex;justify-content:center;gap:24px;flex-wrap:wrap;margin:0 auto 14px;color:var(--brown2)}
-.online-payment-account span{display:block}.online-payment-account strong{color:var(--brown)}
-.gcash-qr-wrapper{width:100%;display:flex;justify-content:center;align-items:center;margin:16px 0 8px}
-.gcash-qr-image{display:block;width:min(230px,70vw);height:auto;max-height:280px;object-fit:contain;border-radius:16px;border:1px solid var(--soft);padding:10px;background:var(--white);box-shadow:0 10px 30px rgba(59,42,31,.08)}
-.payment-not-configured{margin:12px 0 0;padding:12px 14px;border-radius:12px;background:#fff4e8;border:1px solid #edc998;color:#805b2a;font-size:13px}
-.resource-bookings-section{margin-top:32px;padding-bottom:35px}.resource-bookings-header{display:flex;align-items:end;justify-content:space-between;gap:15px;margin-bottom:16px}.resource-bookings-header h2{margin:4px 0 0}.resource-bookings-count{padding:7px 12px;border:1px solid var(--soft);border-radius:999px;background:var(--ivory)}
-.resource-bookings-card{overflow:hidden;background:var(--white);border:1px solid var(--soft);border-radius:20px}
-.resource-bookings-scroll{width:100%;overflow:visible}
-.resource-bookings-table{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse}
-.resource-bookings-table th{background:var(--ivory);color:#755719;text-align:left;padding:12px 10px;font-size:11px;text-transform:uppercase;white-space:normal;overflow-wrap:anywhere}
-.resource-bookings-table td{padding:13px 10px;border-top:1px solid #f0e4c5;vertical-align:top;font-size:12px;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
-.resource-bookings-table th:nth-child(1),.resource-bookings-table td:nth-child(1){width:10%}
-.resource-bookings-table th:nth-child(2),.resource-bookings-table td:nth-child(2){width:11%}
-.resource-bookings-table th:nth-child(3),.resource-bookings-table td:nth-child(3){width:10%}
-.resource-bookings-table th:nth-child(4),.resource-bookings-table td:nth-child(4){width:12%}
-.resource-bookings-table th:nth-child(5),.resource-bookings-table td:nth-child(5){width:11%}
-.resource-bookings-table th:nth-child(6),.resource-bookings-table td:nth-child(6){width:8%}
-.resource-bookings-table th:nth-child(7),.resource-bookings-table td:nth-child(7){width:8%}
-.resource-bookings-table th:nth-child(8),.resource-bookings-table td:nth-child(8){width:10%}
-.resource-bookings-table th:nth-child(9),.resource-bookings-table td:nth-child(9){width:20%}.status-pill{display:inline-flex;padding:6px 10px;border-radius:999px;font-weight:800;text-transform:capitalize;background:#fff4cc;border:1px solid var(--soft)}.proof-link{white-space:nowrap}.empty-bookings{padding:40px;text-align:center;color:#756b61}
-
-.booking-status-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.booking-status-actions form{margin:0}
-.booking-status-actions .btn{padding:8px 10px;font-size:12px;white-space:nowrap}
-.booking-status-dot{width:8px;height:8px;border-radius:50%;background:#ad7e20}
-.booking-status-actions .status-pill{gap:7px}
-.booking-approve-btn{background:#fff!important;color:#5f4927!important;border:1px solid #D4AF37!important}
-.booking-reject-btn{background:#fff0ef!important;color:#b0443e!important;border:1px solid #efc5c1!important}
-.booking-status-final{display:inline-flex;align-items:center;gap:7px}
-.booking-status-final.approved{background:#eaf7ea;border-color:#b8ddbb;color:#256029}
-.booking-status-final.rejected{background:#fcebe9;border-color:#f2c5c1;color:#a13c34}
-.booking-status-final.completed{background:#eef4ff;border-color:#c8d7ef;color:#35557d}
-.booking-complete-btn{background:#3B2A1F!important;color:#fff!important;border:1px solid #3B2A1F!important}
-.booking-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.booking-row-actions .btn{padding:7px 9px;font-size:11px;white-space:nowrap}
-.booking-delete-btn{background:#fff!important;color:#a13c34!important;border:1px solid #efc5c1!important}
-.booking-delete-btn:hover{background:#fff0ef!important}
-
-.reject-modal-dialog{width:min(650px,calc(100vw - 32px))!important}
-.reject-booking-summary{color:#8b6c38;margin-top:5px}
-.reject-reason-label{display:block;margin:18px 0 7px;color:#3B2A1F;font-weight:800}
-.reject-textarea{width:100%;min-height:155px;resize:vertical;padding:16px 18px;border:1px solid #D4AF37;border-radius:14px;background:#fff;color:#3B2A1F;font:inherit;line-height:1.55;outline:none;box-sizing:border-box}
-.reject-textarea:focus{box-shadow:0 0 0 3px rgba(212,175,55,.16)}
-.reject-help{margin:8px 0 0;color:#827567;font-size:13px;line-height:1.45}
-.reject-modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:26px}
-.reject-confirm-btn{background:#b94d46!important;color:#fff!important;border-color:#b94d46!important}
-
-@media(max-width:900px){
- .resource-bookings-card{overflow:visible;border:0;background:transparent}
- .resource-bookings-scroll{overflow:visible}
- .resource-bookings-table,.resource-bookings-table tbody,.resource-bookings-table tr,.resource-bookings-table td{display:block;width:100%}
- .resource-bookings-table{table-layout:auto}
- .resource-bookings-table thead{display:none}
- .resource-bookings-table tbody{display:grid;gap:14px}
- .resource-bookings-table tr{box-sizing:border-box;background:var(--white);border:1px solid var(--soft);border-radius:18px;padding:15px;box-shadow:0 8px 24px rgba(59,42,31,.05)}
- .resource-bookings-table td,
- .resource-bookings-table td:nth-child(n){box-sizing:border-box;width:100%;padding:9px 0;border-top:0;border-bottom:1px solid #f0e4c5;display:grid;grid-template-columns:120px minmax(0,1fr);gap:10px;align-items:start}
- .resource-bookings-table td:last-child{border-bottom:0}
- .resource-bookings-table td::before{content:attr(data-label);font-size:11px;font-weight:800;text-transform:uppercase;color:#8b6c38}
- .booking-status-actions{justify-content:flex-start}
-}
-
-@media(max-width:700px){
- .resource-modal,.booking-modal{padding:0;align-items:flex-end}.resource-modal-dialog,.booking-modal-dialog{width:100%;max-height:94dvh;border-radius:24px 24px 0 0;padding:20px 16px}
- .form-grid,.step-grid{grid-template-columns:1fr}.full{grid-column:auto}.modal-actions,.wizard-actions{flex-direction:column-reverse}.modal-actions .btn,.wizard-actions .btn{width:100%}
- .booking-steps{gap:4px}.booking-step{font-size:12px}.booking-step:not(:last-child)::after{margin:0 7px}.step-number{width:32px;height:32px}
- .resource-card-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.resource-card-actions>*{width:100%}.resource-card-actions .btn{width:100%}
- .resource-bookings-header{align-items:flex-start;flex-direction:column}
-}
-@media(max-width:420px){.resource-card-actions{grid-template-columns:1fr}.booking-step span:last-child{display:none}}
-
 
 /* =========================================================
-   POLISHED BOOK RESOURCE FORM
-   ========================================================= */
-.booking-modal-dialog{
-    width:min(760px,calc(100vw - 32px));
-    padding:30px;
-}
-.booking-modal .wizard-panel h3{
-    margin:0 0 22px;
-    font-size:19px;
-    font-weight:700;
-    color:var(--brown);
-    letter-spacing:-.2px;
-}
-.booking-modal .step-grid{
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    gap:20px 16px;
-}
-.booking-modal .step-grid .full{grid-column:1/-1}
-.booking-modal label.field{
-    display:flex;
-    flex-direction:column;
-    gap:8px;
-    margin:0;
-    padding:0;
-    font-size:13px;
-    font-weight:650;
-    line-height:1.4;
-    color:var(--brown);
-}
-.booking-modal .required-star{
-    color:#b94d46;
-    font-weight:800;
-    margin-left:2px;
-}
-.booking-modal label.field .muted{
-    font-size:11px;
-    font-weight:500;
-    color:#8d8174;
-}
-.booking-modal .field input,
-.booking-modal .field select,
-.booking-modal .field textarea{
-    width:100%;
-    min-width:0;
-    height:50px;
-    box-sizing:border-box;
-    margin:0;
-    padding:0 15px;
-    border:1px solid #dfd2b7;
-    border-radius:12px;
-    background:#FFFEFA;
-    color:var(--brown);
-    font-family:inherit;
-    font-size:14px;
-    font-weight:500;
-    line-height:1.2;
-    outline:none;
-    box-shadow:0 1px 2px rgba(59,42,31,.025);
-    transition:border-color .2s ease,box-shadow .2s ease,background .2s ease;
-}
-.booking-modal .field input::placeholder,
-.booking-modal .field textarea::placeholder{
-    color:#aaa095;
-    font-weight:400;
-    opacity:1;
-}
-.booking-modal .field input:hover,
-.booking-modal .field select:hover,
-.booking-modal .field textarea:hover{border-color:#cdb879}
-.booking-modal .field input:focus,
-.booking-modal .field select:focus,
-.booking-modal .field textarea:focus{
-    border-color:var(--gold);
-    background:#fff;
-    box-shadow:0 0 0 3px rgba(212,175,55,.13),0 3px 10px rgba(59,42,31,.04);
-}
-.booking-modal select:disabled{
-    opacity:1;
-    cursor:not-allowed;
-    background:#f7f2e7;
-    color:#655548;
-}
-.booking-modal .booking-resource-info{
-    display:grid;
-    grid-template-columns:minmax(0,1fr) auto;
-    align-items:center;
-    gap:24px;
-    padding:16px 18px;
-    margin:5px 0 22px;
-    background:linear-gradient(135deg,#fffdf7 0%,#fff9ed 100%);
-    border:1px solid #e4c96e;
-    border-radius:14px;
-}
-.booking-modal .booking-resource-info>div:last-child{min-width:130px}
-.booking-modal .booking-resource-info small{
-    display:block;
-    margin-bottom:4px;
-    color:#8b7965;
-    font-size:11px;
-    font-weight:500;
-}
-.booking-modal .booking-resource-info strong{
-    color:var(--brown);
-    font-size:14px;
-    font-weight:700;
-}
-.booking-modal .booking-steps{
-    margin:0 0 25px;
-    padding:0 0 18px;
-    border-bottom:1px solid #eee3cd;
-}
-.booking-modal .booking-step{font-size:13px;font-weight:500}
-.booking-modal .booking-step.active{color:var(--brown);font-weight:700}
-.booking-modal .step-number{
-    flex:0 0 auto;
-    width:34px;
-    height:34px;
-    font-size:13px;
-    font-weight:700;
-}
-.booking-modal .booking-step.active .step-number{background:var(--brown);color:#fff}
-.booking-modal .wizard-actions{
-    display:flex;
-    align-items:center;
-    justify-content:flex-end;
-    gap:10px;
-    margin-top:26px;
-    padding-top:18px;
-    border-top:1px solid #f0e7d6;
-}
-.booking-modal .wizard-actions .btn{
-    min-height:43px;
-    padding:10px 18px;
-    border-radius:11px;
-    font-size:13px;
-    font-weight:700;
-}
-@media(max-width:700px){
-    .booking-modal-dialog{padding:22px 17px}
-    .booking-modal .step-grid{grid-template-columns:1fr;gap:17px}
-    .booking-modal .step-grid .full{grid-column:auto}
-    .booking-modal .booking-resource-info{grid-template-columns:1fr;gap:10px}
-    .booking-modal .booking-resource-info>div:last-child{min-width:0}
-    .booking-modal .field input,
-    .booking-modal .field select,
-    .booking-modal .field textarea{height:50px;font-size:16px}
-    .booking-modal .wizard-actions{flex-direction:column-reverse}
-    .booking-modal .wizard-actions .btn{width:100%}
-}
-
-\n/* Booking form label alignment + clean fields */\n.booking-modal label.field{display:block!important;margin:0!important;padding:0!important;color:#3B2A1F!important;font-size:14px!important;font-weight:700!important;line-height:1.4!important}\n.booking-modal label.field .required-star{display:inline!important;position:static!important;margin-left:3px!important;padding:0!important;color:#b94d46!important;font-size:14px!important;font-weight:700!important;line-height:inherit!important}\n.booking-modal label.field .muted{display:inline!important;position:static!important;margin-left:4px!important;padding:0!important;color:#8b7d70!important;font-size:12px!important;font-weight:500!important;line-height:inherit!important}\n.booking-modal label.field>input,.booking-modal label.field>select,.booking-modal label.field>textarea{display:block!important;width:100%!important;height:48px!important;box-sizing:border-box!important;margin-top:8px!important;padding:0 15px!important;border:1px solid #DFC56F!important;border-radius:12px!important;background:#FFFEFA!important;color:#3B2A1F!important;font:inherit!important;font-size:14px!important;font-weight:400!important;outline:none!important;transition:border-color .2s ease,box-shadow .2s ease,background .2s ease!important}\n.booking-modal label.field>input::placeholder,.booking-modal label.field>textarea::placeholder{color:#aa9d91!important;opacity:1!important}\n.booking-modal label.field>input:focus,.booking-modal label.field>select:focus,.booking-modal label.field>textarea:focus{border-color:#D4AF37!important;background:#fff!important;box-shadow:0 0 0 3px rgba(212,175,55,.14)!important}\n.booking-modal .step-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:20px 16px!important}\n.booking-modal .step-grid .full{grid-column:1/-1!important}\n@media(max-width:700px){.booking-modal .step-grid{grid-template-columns:1fr!important;gap:18px!important}.booking-modal .step-grid .full{grid-column:auto!important}.booking-modal label.field>input,.booking-modal label.field>select,.booking-modal label.field>textarea{height:50px!important;font-size:16px!important}}\n
-/* =========================================================
-   FINAL BOOKING INFORMATION LAYOUT OVERRIDE
-   ========================================================= */
-.booking-modal .booking-info-grid{
-    display:grid !important;
-    grid-template-columns:repeat(2,minmax(0,1fr)) !important;
-    column-gap:16px !important;
-    row-gap:20px !important;
-}
-.booking-modal .booking-info-grid .full{
-    grid-column:1 / -1 !important;
-}
-.booking-modal .booking-field{
-    display:block !important;
-    margin:0 !important;
-    padding:0 !important;
-}
-.booking-modal .booking-field .booking-label-text{
-    display:block !important;
-    width:auto !important;
-    margin:0 0 8px 0 !important;
-    padding:0 !important;
-    position:static !important;
-    color:#3B2A1F !important;
-    font-size:14px !important;
-    font-weight:700 !important;
-    line-height:1.35 !important;
-    white-space:normal !important;
-}
-.booking-modal .booking-field .booking-label-text .required-star{
-    display:inline !important;
-    width:auto !important;
-    margin:0 0 0 3px !important;
-    padding:0 !important;
-    position:static !important;
-    color:#B94D46 !important;
-    font-size:14px !important;
-    font-weight:800 !important;
-    line-height:inherit !important;
-}
-.booking-modal .booking-field .booking-label-text .booking-optional{
-    display:inline !important;
-    width:auto !important;
-    margin:0 0 0 4px !important;
-    padding:0 !important;
-    position:static !important;
-    color:#8B7D70 !important;
-    font-size:12px !important;
-    font-weight:500 !important;
-    line-height:inherit !important;
-}
-.booking-modal .booking-field > input{
-    display:block !important;
-    width:100% !important;
-    height:48px !important;
-    box-sizing:border-box !important;
-    margin:0 !important;
-    padding:0 15px !important;
-    border:1px solid #DFC56F !important;
-    border-radius:12px !important;
-    background:#FFFEFA !important;
-    color:#3B2A1F !important;
-    font-family:inherit !important;
-    font-size:14px !important;
-    font-weight:400 !important;
-    line-height:normal !important;
-    outline:none !important;
-}
-.booking-modal .booking-field > input:focus{
-    border-color:#D4AF37 !important;
-    background:#FFFFFF !important;
-    box-shadow:0 0 0 3px rgba(212,175,55,.14) !important;
-}
-.booking-modal .booking-field > input::placeholder{
-    color:#AA9D91 !important;
-    opacity:1 !important;
-}
-@media(max-width:700px){
-    .booking-modal .booking-info-grid{
-        grid-template-columns:1fr !important;
-        row-gap:18px !important;
-    }
-    .booking-modal .booking-info-grid .full{
-        grid-column:auto !important;
-    }
-    .booking-modal .booking-field > input{
-        height:50px !important;
-        font-size:16px !important;
-    }
-}
-
-
-/* =========================================================
-   SCHEDULE + PAYMENT FIELD LABEL FIX
-   ========================================================= */
-.booking-modal .booking-schedule-grid,
-.booking-modal [data-step-panel="3"] .step-grid{
-    column-gap:16px !important;
-    row-gap:20px !important;
-}
-.booking-modal .booking-field{
-    display:block !important;
-}
-.booking-modal .booking-field .booking-label-text{
-    display:block !important;
-    margin:0 0 8px !important;
-    padding:0 !important;
-    position:static !important;
-    width:auto !important;
-    color:#3B2A1F !important;
-    font-size:14px !important;
-    font-weight:700 !important;
-    line-height:1.35 !important;
-}
-.booking-modal .booking-field .booking-label-text .required-star{
-    display:inline !important;
-    position:static !important;
-    width:auto !important;
-    margin-left:3px !important;
-    padding:0 !important;
-    color:#B94D46 !important;
-}
-.booking-modal .booking-field > input,
-.booking-modal .booking-field > select{
-    display:block !important;
-    width:100% !important;
-    height:48px !important;
-    box-sizing:border-box !important;
-    margin:0 !important;
-    padding:0 15px !important;
-    border:1px solid #DFC56F !important;
-    border-radius:12px !important;
-    background:#FFFEFA !important;
-    color:#3B2A1F !important;
-    font-family:inherit !important;
-    font-size:14px !important;
-    font-weight:400 !important;
-    outline:none !important;
-}
-.booking-modal .booking-field > select{
-    padding-right:40px !important;
-}
-.booking-modal .booking-field > input:focus,
-.booking-modal .booking-field > select:focus{
-    border-color:#D4AF37 !important;
-    box-shadow:0 0 0 3px rgba(212,175,55,.14) !important;
-}
-
-/* Proof of payment: text on left, Choose File control on right */
-.booking-modal .payment-upload-box{
-    display:grid !important;
-    grid-template-columns:minmax(0,1fr) auto !important;
-    grid-template-areas:
-        "copy control"
-        "preview preview" !important;
-    align-items:center !important;
-    gap:16px 24px !important;
-    padding:20px !important;
-    text-align:left !important;
-}
-.booking-modal .payment-upload-copy{
-    grid-area:copy !important;
-    min-width:0 !important;
-}
-.booking-modal .payment-upload-copy strong{
-    display:block !important;
-    margin:0 0 5px !important;
-    color:#3B2A1F !important;
-    font-size:15px !important;
-    line-height:1.35 !important;
-}
-.booking-modal .payment-upload-copy .required-star{
-    display:inline !important;
-    position:static !important;
-    margin-left:3px !important;
-}
-.booking-modal .payment-upload-copy small{
-    display:block !important;
-    color:#766b5f !important;
-    font-size:12px !important;
-    line-height:1.45 !important;
-}
-.booking-modal .payment-upload-control{
-    grid-area:control !important;
-    justify-self:end !important;
-    text-align:right !important;
-}
-.booking-modal .payment-upload-control input[type="file"]{
-    display:block !important;
-    width:auto !important;
-    max-width:330px !important;
-    margin:0 !important;
-    color:#5A4030 !important;
-    font-family:inherit !important;
-    font-size:13px !important;
-}
-.booking-modal .payment-upload-control input[type="file"]::file-selector-button{
-    margin-right:10px !important;
-    padding:9px 13px !important;
-    border:1px solid #D4AF37 !important;
-    border-radius:9px !important;
-    background:#FFF9ED !important;
-    color:#3B2A1F !important;
-    font-family:inherit !important;
-    font-weight:700 !important;
-    cursor:pointer !important;
-}
-.booking-modal .payment-upload-control input[type="file"]::file-selector-button:hover{
-    background:#F6E8C8 !important;
-}
-.booking-modal .payment-upload-box .proof-preview{
-    grid-area:preview !important;
-    width:100% !important;
-    margin-top:4px !important;
-}
-
-/* Payment option disabled but still visually clean */
-.booking-modal [data-step-panel="3"] select:disabled{
-    opacity:1 !important;
-    cursor:not-allowed !important;
-    background:#FFFDF8 !important;
-    color:#3B2A1F !important;
-}
-
-@media(max-width:700px){
-    .booking-modal .payment-upload-box{
-        grid-template-columns:1fr !important;
-        grid-template-areas:
-            "copy"
-            "control"
-            "preview" !important;
-        gap:14px !important;
-    }
-    .booking-modal .payment-upload-control{
-        justify-self:stretch !important;
-        width:100% !important;
-        text-align:left !important;
-    }
-    .booking-modal .payment-upload-control input[type="file"]{
-        width:100% !important;
-        max-width:100% !important;
-    }
-}
-
-
-/* =========================================================
-   BOOKING DURATION + FINAL PAYMENT REMINDER
-   ========================================================= */
-.booking-modal .booking-duration-card{
-    display:flex;
-    align-items:center;
-    justify-content:space-between;
-    gap:18px;
-    padding:15px 17px;
-    border:1px solid #E7CF82;
-    border-radius:13px;
-    background:#FFF9ED;
-}
-.booking-modal .booking-duration-card .duration-label{
-    display:block;
-    margin-bottom:3px;
-    color:#3B2A1F;
-    font-size:14px;
-    font-weight:800;
-}
-.booking-modal .booking-duration-card small{
-    display:block;
-    color:#827567;
-    font-size:12px;
-    font-weight:400;
-    line-height:1.4;
-}
-.booking-modal .booking-duration-card > strong{
-    flex:0 0 auto;
-    padding:8px 13px;
-    border:1px solid #DFC56F;
-    border-radius:10px;
-    background:#FFFEFA;
-    color:#755719;
-    font-size:14px;
-    white-space:nowrap;
-}
-.booking-modal .additional-time-reminder{
-    display:flex;
-    align-items:flex-start;
-    gap:12px;
-    margin-top:20px;
-    padding:15px 16px;
-    border:1px solid #E7CF82;
-    border-radius:14px;
-    background:#FFF5D8;
-    color:#5A4030;
-}
-.booking-modal .additional-time-reminder-icon{
-    flex:0 0 28px;
-    width:28px;
-    height:28px;
-    display:grid;
-    place-items:center;
-    border-radius:50%;
-    background:#D4AF37;
-    color:#3B2A1F;
-    font-weight:900;
-}
-.booking-modal .additional-time-reminder strong{
-    display:block;
-    margin:1px 0 4px;
-    color:#3B2A1F;
-    font-size:13px;
-}
-.booking-modal .additional-time-reminder p{
-    margin:0;
-    color:#755719;
-    font-size:12px;
-    line-height:1.55;
-}
-@media(max-width:520px){
-    .booking-modal .booking-duration-card{
-        align-items:flex-start;
-        flex-direction:column;
-    }
-}
-
-
-/* =========================================================
-   EXISTING BOOKINGS BELOW HOURS DURATION
-   ========================================================= */
-.booking-modal .booked-date-panel{
-    padding:15px 16px;
-    border:1px solid #E7CF82;
-    border-radius:14px;
-    background:#FFF9ED;
-    color:#3B2A1F;
-}
-.booking-modal .booked-date-panel > strong{
-    display:block;
-    margin-bottom:10px;
-    font-size:13px;
-    font-weight:800;
-}
-.booking-modal .booked-date-chips{
-    display:flex;
-    flex-wrap:wrap;
-    gap:8px;
-    margin-bottom:10px;
-}
-.booking-modal .booked-time-chip{
-    display:inline-flex;
-    align-items:center;
-    padding:7px 11px;
-    border:1px solid #E7CF82;
-    border-radius:999px;
-    background:#FFF5D8;
-    color:#755719;
-    font-size:11px;
-    font-weight:800;
-}
-.booking-modal .booked-time-chip.pending{
-    border-color:#F1C8C3;
-    background:#FFF0EF;
-    color:#A13C34;
-}
-.booking-modal .booked-date-panel > small{
-    display:block;
-    color:#827567;
-    font-size:11px;
-    line-height:1.5;
-}
-.booking-modal .booking-overlap-warning{
-    padding:12px 14px;
-    border:1px solid #F1C8C3;
-    border-radius:12px;
-    background:#FFF0EF;
-    color:#A13C34;
-    font-size:12px;
-    line-height:1.45;
-}
-
-
-/* Small visual gap between Hours Duration and booked-times panel */
-.booking-modal .booking-duration-card {
-    margin-bottom: 14px !important;
-}
-
-
-/* =========================================================
-   RESOURCE CARDS — MATCH PARISHIONER VIEW
+   HEADER
 ========================================================= */
-.parish-resource-card {
+
+.admin-dashboard-mobile .topbar .dashboard-heading {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    min-height: 230px;
-}
-.parish-resource-card h2 { margin-bottom: 8px; }
-.parish-resource-description { flex: 1; line-height: 1.65; }
-.resource-information {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-top: 14px;
-    padding-top: 14px;
-    border-top: 1px solid #F0DFA5;
-}
-.resource-capacity { color: #5A4030; font-size: 13px; }
-.resource-status {
-    display: inline-flex;
-    align-items: center;
-    width: fit-content;
-    margin-bottom: 8px;
-    padding: 6px 10px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 800;
-    text-transform: capitalize;
-}
-.resource-status.available {
-    color: #256029;
-    background: #EAF7EA;
-    border: 1px solid #B8DDBB;
-}
-.resource-status.unavailable {
-    color: #A13C34;
-    background: #FCEBE9;
-    border: 1px solid #F2C5C1;
-}
-.admin-resource-actions {
-    display: grid !important;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px !important;
-    margin-top: 16px;
-}
-.admin-resource-actions > form,
-.admin-resource-actions > button,
-.admin-resource-actions > a { width: 100%; margin: 0 !important; }
-.admin-resource-actions > form button { width: 100%; }
-@media (max-width: 760px) {
-    .admin-resource-actions { grid-template-columns: 1fr; }
-}
-
-
-/* Admin keeps Book + management actions, while booking fields mirror parishioner Resources. */
-.admin-resource-actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-}
-.admin-resource-actions > * { width:100% !important; }
-.resource-payment-summary {
-    margin: 0 0 18px;
-    padding: 18px;
-    border: 1px solid #E7CF82;
-    border-radius: 16px;
-    background: #FFF9ED;
-}
-.resource-payment-summary-head,
-.resource-payment-lines > div,
-.resource-payment-total,
-.resource-payment-now,
-.resource-payment-balance {
-    display:flex;
-    justify-content:space-between;
-    gap:16px;
-    align-items:center;
-}
-.resource-payment-summary-head { padding-bottom:12px; border-bottom:1px solid #E7CF82; }
-.resource-payment-summary-head div { display:flex; flex-direction:column; gap:3px; }
-.resource-payment-lines { display:grid; gap:8px; padding:12px 0; }
-.resource-payment-total,
-.resource-payment-now,
-.resource-payment-balance { padding:10px 0; border-top:1px solid #E7CF82; }
-.resource-payment-now strong { font-size:18px; }
-
-
-/* Compact selected-resource information */
-.booking-resource-info {
-    grid-template-columns: minmax(0, 1fr) minmax(150px, 220px) !important;
-    gap: 16px !important;
-    padding: 14px 18px !important;
-}
-
-.booking-resource-info > div:last-child {
-    text-align: left !important;
-}
-
-@media (max-width: 700px) {
-    .booking-resource-info {
-        grid-template-columns: 1fr 1fr !important;
-        gap: 12px !important;
-    }
-}
-
-
-/* ============================================================
-   BOOKING VALIDATION UX
-   - Next/Payment stays gray until the current step is valid.
-   - Fields that already contain a valid value are highlighted.
-============================================================ */
-.wizard-actions .btn[data-next]:disabled,
-.wizard-actions button[data-next]:disabled {
-    background: #D9D9D9 !important;
-    border-color: #C9C9C9 !important;
-    color: #777777 !important;
-    box-shadow: none !important;
-    cursor: not-allowed !important;
-    opacity: 1 !important;
-    filter: none !important;
-    pointer-events: none !important;
-}
-
-
-/* Clean selected-resource summary */
-.booking-resource-info {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) auto !important;
-    align-items: center !important;
-    gap: 24px !important;
-    padding: 14px 18px !important;
-    margin-bottom: 20px !important;
-}
-
-.booking-resource-info > div {
+    flex: 1 1 auto;
     min-width: 0;
 }
 
-.booking-resource-info > div:last-child {
-    min-width: 130px;
-    text-align: right !important;
+.admin-dashboard-mobile .dashboard-heading h1 {
+    margin-bottom: 10px;
 }
 
-.booking-resource-info small {
-    margin-bottom: 5px !important;
+/* =========================================================
+   BIBLE VERSE
+========================================================= */
+
+.admin-dashboard-mobile .dashboard-bible-verse {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 7px;
+    width: max-content;
+    max-width: min(650px, 100%);
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    line-height: 1.5;
+    z-index: 1;
 }
 
-.booking-resource-info strong {
-    display: block;
-    line-height: 1.35;
+.admin-dashboard-mobile .verse-ornament {
+    color: #c49a4a;
+    font-size: 14px;
+    flex-shrink: 0;
 }
 
-@media (max-width: 700px) {
-    .booking-resource-info {
-        grid-template-columns: 1fr !important;
-        gap: 12px !important;
-    }
-
-    .booking-resource-info > div:last-child {
-        min-width: 0;
-        text-align: left !important;
-    }
+.admin-dashboard-mobile .verse-quote {
+    color: #756b61;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 14px;
+    font-style: italic;
+    line-height: 1.5;
 }
 
+.admin-dashboard-mobile .verse-reference {
+    color: #8c6b36;
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+}
 
-/* Schedule -> Payment must visibly stay disabled while schedule is invalid/conflicting. */
-.wizard-panel [data-next]:disabled {
-    background: #D8D8D8 !important;
-    border-color: #D8D8D8 !important;
-    color: #777 !important;
+.admin-dashboard-mobile .topbar > div:last-child {
+    flex-shrink: 0;
+}
+
+/* =========================================================
+   STATUS BADGES
+========================================================= */
+
+.admin-dashboard-mobile .table .badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: max-content !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    margin: 0 !important;
+    padding: 0 12px !important;
+    border-radius: 999px !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    line-height: 1 !important;
+    text-transform: capitalize;
+    white-space: nowrap;
+    box-sizing: border-box !important;
     box-shadow: none !important;
-    cursor: not-allowed !important;
+}
+
+/* Status dot */
+.admin-dashboard-mobile .table .badge::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    min-width: 7px;
+    min-height: 7px;
+    margin-right: 7px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.admin-dashboard-mobile .table .badge.pending {
+    color: #95701F !important;
+    background: #FAF3D7 !important;
+    border: 1px solid #DFC56F !important;
+}
+
+.admin-dashboard-mobile .table .badge.approved {
+    color: #26734D !important;
+    background: #EAF5ED !important;
+    border: 1px solid #C6E2CF !important;
+}
+
+.admin-dashboard-mobile .table .badge.rejected {
+    color: #A33A3A !important;
+    background: #FDECEC !important;
+    border: 1px solid #F2CACA !important;
+}
+
+.admin-dashboard-mobile .table .badge.completed {
+    color: #755719 !important;
+    background: #F8F0D9 !important;
+    border: 1px solid #DFC56F !important;
+}
+
+.admin-dashboard-mobile .table .badge.cancelled {
+    color: #665E55 !important;
+    background: #F2EFEB !important;
+    border: 1px solid #DDD6CE !important;
+}
+
+/* =========================================================
+   STATUS / ACTION TABLE ALIGNMENT
+========================================================= */
+
+.admin-dashboard-mobile .table td:nth-child(6),
+.admin-dashboard-mobile .table td:nth-child(7) {
+    vertical-align: middle !important;
+}
+
+/* =========================================================
+   APPOINTMENT TABLE / ACTION LAYOUT
+========================================================= */
+
+.admin-dashboard-mobile .table-wrap {
+    width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+}
+
+.admin-dashboard-mobile .table {
+    width: 100% !important;
+    min-width: 1120px !important;
+    table-layout: auto !important;
+}
+
+.admin-dashboard-mobile .table th:nth-child(5),
+.admin-dashboard-mobile .table td:nth-child(5) {
+    min-width: 145px !important;
+}
+
+.admin-dashboard-mobile .table th:nth-child(6),
+.admin-dashboard-mobile .table td:nth-child(6) {
+    min-width: 118px !important;
+    width: 118px !important;
+    vertical-align: middle !important;
+    white-space: nowrap !important;
+}
+
+.admin-dashboard-mobile .table th:nth-child(7),
+.admin-dashboard-mobile .table td:nth-child(7) {
+    min-width: 190px !important;
+    width: 190px !important;
+    vertical-align: middle !important;
+    white-space: nowrap !important;
+}
+
+/* Override global .actions styling only for appointment actions. */
+.admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions {
+    display: inline-flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
+    width: max-content !important;
+    min-width: max-content !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+.admin-dashboard-mobile .table td:nth-child(7)
+form.appointment-actions > .btn.small {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 78px !important;
+    max-width: none !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    margin: 0 !important;
+    padding: 0 14px !important;
+    border-radius: 10px !important;
+    box-sizing: border-box !important;
+    font-family: inherit !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1 !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+    cursor: pointer;
+    transition:
+        background-color .18s ease,
+        border-color .18s ease,
+        color .18s ease,
+        box-shadow .18s ease,
+        transform .18s ease;
+}
+
+/* Approve / Complete */
+.admin-dashboard-mobile .table td:nth-child(7)
+form.appointment-actions > .btn.small:not(.danger) {
+    color: #594217 !important;
+    background: #FFFEFA !important;
+    border: 1px solid #DFC56F !important;
+    box-shadow: 0 2px 6px rgba(89, 66, 23, .06) !important;
+}
+
+.admin-dashboard-mobile .table td:nth-child(7)
+form.appointment-actions > .btn.small:not(.danger):hover {
+    color: #3E3015 !important;
+    background: #FAF3D7 !important;
+    border-color: #C9A646 !important;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(89, 66, 23, .10) !important;
+}
+
+/* Reject */
+.admin-dashboard-mobile .table td:nth-child(7)
+form.appointment-actions > .btn.danger.small {
+    color: #A84444 !important;
+    background: #FDEEEE !important;
+    border: 1px solid #F1CCCC !important;
+    box-shadow: 0 2px 6px rgba(168, 68, 68, .05) !important;
+}
+
+.admin-dashboard-mobile .table td:nth-child(7)
+form.appointment-actions > .btn.danger.small:hover {
+    color: #913838 !important;
+    background: #F9DEDE !important;
+    border-color: #E6B5B5 !important;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(168, 68, 68, .10) !important;
+}
+
+@media (max-width: 900px) {
+    .admin-dashboard-mobile .table {
+        min-width: 1120px !important;
+    }
+
+    .admin-dashboard-mobile .table th:nth-child(7),
+    .admin-dashboard-mobile .table td:nth-child(7) {
+        min-width: 180px !important;
+        width: 180px !important;
+    }
+
+    .admin-dashboard-mobile .table td:nth-child(7)
+    form.appointment-actions {
+        display: inline-flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        gap: 7px !important;
+    }
+
+    .admin-dashboard-mobile .table td:nth-child(7)
+    form.appointment-actions > .btn.small {
+        min-width: 74px !important;
+        height: 36px !important;
+        min-height: 36px !important;
+        padding: 0 12px !important;
+        font-size: 11px !important;
+    }
+}
+
+/* =========================================================
+   REJECTION MODAL BACKDROP
+========================================================= */
+
+.reject-backdrop {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 99999 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 20px !important;
+    background: rgba(59, 42, 31, .48) !important;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    box-sizing: border-box;
+    transition: opacity .2s ease, visibility .2s ease;
+}
+
+.reject-backdrop.open {
     opacity: 1 !important;
-    transform: none !important;
-    pointer-events: none !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
 }
 
+/* =========================================================
+   REJECTION MODAL BOX
+========================================================= */
 
-/* ============================================================
-   FINAL PAYMENT SUMMARY LAYOUT
-============================================================ */
-.booking-modal .resource-payment-summary{
-    margin:0 0 20px !important;
-    padding:20px !important;
-    border:1px solid #DFC56F !important;
-    border-radius:16px !important;
-    background:#FFF9ED !important;
+.reject-modal {
+    position: relative !important;
+    width: min(520px, 100%) !important;
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    margin: 0 !important;
+    padding: 28px !important;
+    background: #FFFEFA !important;
+    border: 1px solid #E7CF82 !important;
+    border-radius: 18px !important;
+    box-shadow:
+        0 25px 70px rgba(59, 42, 31, .25),
+        0 8px 25px rgba(59, 42, 31, .12) !important;
+    box-sizing: border-box !important;
+    opacity: 0;
+    transform: translateY(18px) scale(.97);
+    transition: opacity .22s ease, transform .22s ease;
 }
 
-.booking-modal .resource-payment-summary-head{
-    display:flex !important;
-    align-items:flex-start !important;
-    justify-content:space-between !important;
-    gap:20px !important;
-    padding:0 0 14px !important;
-    margin:0 0 4px !important;
-    border-bottom:1px solid #E7CF82 !important;
+.reject-backdrop.open .reject-modal {
+    opacity: 1;
+    transform: translateY(0) scale(1);
 }
 
-.booking-modal .resource-payment-summary-head small{
-    display:block !important;
-    margin:0 0 5px !important;
-    color:#8B7D70 !important;
-    font-size:12px !important;
+/* =========================================================
+   MODAL EYEBROW
+========================================================= */
+
+.reject-modal .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 8px !important;
+    color: #95701F !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    letter-spacing: .08em;
+    text-transform: uppercase;
 }
 
-.booking-modal .resource-payment-summary-head h4{
-    margin:0 !important;
-    color:#3B2A1F !important;
-    font-size:18px !important;
-    line-height:1.3 !important;
+.reject-modal .eyebrow::before {
+    content: "";
+    display: block;
+    width: 24px;
+    height: 2px;
+    border-radius: 999px;
+    background: #C9A646;
 }
 
-.booking-modal #paymentSummaryResource{
-    max-width:48% !important;
-    text-align:right !important;
-    color:#5A4030 !important;
-    font-size:13px !important;
-    line-height:1.4 !important;
+/* =========================================================
+   MODAL TITLE
+========================================================= */
+
+.reject-modal h2 {
+    margin: 0 0 8px !important;
+    color: #3B2A1F !important;
+    font-size: 25px !important;
+    font-weight: 700 !important;
+    line-height: 1.25 !important;
 }
 
-.booking-modal .resource-payment-summary-details > div,
-.booking-modal .resource-charge-list > div,
-.booking-modal .resource-payment-total,
-.booking-modal .resource-payment-breakdown > div{
-    display:grid !important;
-    grid-template-columns:minmax(0,1fr) auto !important;
-    align-items:center !important;
-    gap:16px !important;
+.reject-modal > .muted {
+    margin: 0 0 22px !important;
+    color: #755719 !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
 }
 
-.booking-modal .resource-payment-summary-details > div{
-    padding:12px 0 !important;
-    border-bottom:1px solid #E7CF82 !important;
+/* =========================================================
+   MODAL FORM
+========================================================= */
+
+.reject-modal form {
+    margin: 0 !important;
 }
 
-.booking-modal .resource-charge-list{
-    display:grid !important;
-    gap:0 !important;
+.reject-modal .field {
+    display: block !important;
+    margin: 0 !important;
+    color: #3B2A1F !important;
 }
 
-.booking-modal .resource-charge-list > div{
-    padding:9px 0 !important;
-    border-bottom:1px solid rgba(231,207,130,.65) !important;
+.reject-modal .field b {
+    display: block;
+    margin-bottom: 8px;
+    color: #3B2A1F !important;
+    font-size: 13px !important;
+    font-weight: 700 !important;
 }
 
-.booking-modal .resource-charge-list span,
-.booking-modal .resource-payment-summary-details span,
-.booking-modal .resource-payment-total span,
-.booking-modal .resource-payment-breakdown span{
-    color:#5A4030 !important;
-    line-height:1.4 !important;
+/* =========================================================
+   REJECTION TEXTAREA
+========================================================= */
+
+.reject-modal textarea {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 125px !important;
+    padding: 13px 14px !important;
+    color: #3B2A1F !important;
+    background: #FFFDF8 !important;
+    border: 1px solid #DFC56F !important;
+    border-radius: 10px !important;
+    outline: none !important;
+    font-family: inherit !important;
+    font-size: 13px !important;
+    line-height: 1.6 !important;
+    resize: vertical;
+    box-sizing: border-box !important;
+    transition: border-color .2s ease, box-shadow .2s ease, background .2s ease;
 }
 
-.booking-modal .resource-charge-list strong,
-.booking-modal .resource-payment-summary-details strong,
-.booking-modal .resource-payment-total strong,
-.booking-modal .resource-payment-breakdown strong{
-    color:#3B2A1F !important;
-    text-align:right !important;
-    white-space:nowrap !important;
+.reject-modal textarea::placeholder {
+    color: #A59787 !important;
+    opacity: 1;
 }
 
-.booking-modal .resource-payment-total{
-    padding:13px 0 !important;
-    border-top:1px solid #DFC56F !important;
-    border-bottom:1px solid #DFC56F !important;
-    font-weight:700 !important;
+.reject-modal textarea:focus {
+    background: #FFFFFF !important;
+    border-color: #C9A646 !important;
+    box-shadow: 0 0 0 3px rgba(201, 166, 70, .14) !important;
 }
 
-.booking-modal .resource-payment-total strong{
-    font-size:17px !important;
+/* =========================================================
+   MODAL HELP TEXT
+========================================================= */
+
+.reject-modal .reject-help {
+    margin-top: 8px !important;
+    color: #756B61 !important;
+    font-size: 11px !important;
+    line-height: 1.5 !important;
 }
 
-.booking-modal .resource-payment-breakdown{
-    display:grid !important;
-    grid-template-columns:1fr !important;
-    gap:0 !important;
+/* =========================================================
+   MODAL BUTTONS
+========================================================= */
+
+.reject-modal .actions {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: 9px !important;
+    margin-top: 22px !important;
+    padding: 0 !important;
 }
 
-.booking-modal .resource-payment-breakdown > div{
-    padding:12px 0 !important;
-    border-bottom:1px solid rgba(231,207,130,.65) !important;
+.reject-modal .actions .btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: auto !important;
+    min-width: 90px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    margin: 0 !important;
+    padding: 0 15px !important;
+    border-radius: 9px !important;
+    font-family: inherit !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1 !important;
+    cursor: pointer;
+    box-sizing: border-box !important;
+    transition:
+        background .18s ease,
+        border-color .18s ease,
+        color .18s ease,
+        transform .18s ease,
+        box-shadow .18s ease;
 }
 
-.booking-modal .resource-payment-breakdown > div{
-    grid-template-columns:minmax(0,1fr) auto !important;
-    grid-template-areas:
-        "label amount"
-        "help amount" !important;
+/* Cancel */
+.reject-modal .actions .btn.light {
+    color: #594217 !important;
+    background: #FFFEFA !important;
+    border: 1px solid #DFC56F !important;
+    box-shadow: none !important;
 }
 
-.booking-modal .resource-payment-breakdown > div > span{
-    grid-area:label !important;
-    font-weight:600 !important;
+.reject-modal .actions .btn.light:hover {
+    color: #3E3015 !important;
+    background: #FAF3D7 !important;
+    border-color: #C9A646 !important;
 }
 
-.booking-modal .resource-payment-breakdown > div > small{
-    grid-area:help !important;
-    display:block !important;
-    margin-top:3px !important;
-    color:#8B7D70 !important;
-    font-size:11px !important;
-    line-height:1.35 !important;
+/* Confirm rejection */
+.reject-modal .actions .btn.danger {
+    min-width: 135px !important;
+    color: #FFFFFF !important;
+    background: #B04A45 !important;
+    border: 1px solid #B04A45 !important;
+    box-shadow: 0 3px 8px rgba(176, 74, 69, .15) !important;
 }
 
-.booking-modal .resource-payment-breakdown > div > strong{
-    grid-area:amount !important;
-    align-self:center !important;
-    font-size:16px !important;
+.reject-modal .actions .btn.danger:hover {
+    background: #983D39 !important;
+    border-color: #983D39 !important;
+    transform: translateY(-1px);
+    box-shadow: 0 5px 12px rgba(176, 74, 69, .22) !important;
 }
 
-.booking-modal .resource-payment-summary-note{
-    margin-top:14px !important;
-    padding:12px 14px !important;
-    border-radius:12px !important;
-    background:#FFFDF8 !important;
-    border:1px solid #F0DFA5 !important;
-    color:#5A4030 !important;
-    font-size:12px !important;
-    line-height:1.55 !important;
-}
+/* =========================================================
+   MOBILE
+========================================================= */
 
-.booking-modal .resource-payment-summary-note strong{
-    color:#3B2A1F !important;
-}
+@media (max-width: 600px) {
 
-@media(max-width:700px){
-    .booking-modal .resource-payment-summary-head{
-        flex-direction:column !important;
-        gap:6px !important;
+    .admin-dashboard-mobile .topbar .dashboard-heading {
+        flex-basis: 100%;
     }
-    .booking-modal #paymentSummaryResource{
-        max-width:none !important;
-        text-align:left !important;
+
+    .admin-dashboard-mobile .dashboard-bible-verse {
+        position: static;
+        width: auto;
+        max-width: 100%;
+        margin: 3px 0 0;
+    }
+
+    .admin-dashboard-mobile .verse-quote,
+    .admin-dashboard-mobile .verse-reference {
+        font-size: 14px;
+    }
+
+    .admin-dashboard-mobile .table .badge {
+        height: 28px !important;
+        min-height: 28px !important;
+        padding: 0 10px !important;
+        font-size: 11px !important;
+    }
+
+    .reject-backdrop {
+        padding: 14px !important;
+    }
+
+    .reject-modal {
+        width: 100% !important;
+        max-height: calc(100vh - 28px);
+        padding: 22px 18px !important;
+        border-radius: 15px !important;
+    }
+
+    .reject-modal h2 {
+        font-size: 21px !important;
+    }
+
+    .reject-modal > .muted {
+        margin-bottom: 18px !important;
+        font-size: 12px !important;
+    }
+
+    .reject-modal textarea {
+        min-height: 115px !important;
+        font-size: 12px !important;
+    }
+
+    .reject-modal .actions {
+        gap: 7px !important;
+        margin-top: 18px !important;
+    }
+
+    .reject-modal .actions .btn {
+        height: 36px !important;
+        min-height: 36px !important;
+        padding: 0 13px !important;
+        font-size: 11px !important;
+    }
+
+    .reject-modal .actions .btn.danger {
+        min-width: 125px !important;
     }
 }
+
+/* =========================================================
+   FINAL TABLE FIT FIX
+   Keeps all seven columns, including Actions, inside the card
+   on desktop. Small screens keep horizontal scrolling.
+========================================================= */
+@media (min-width: 901px) {
+    .admin-dashboard-mobile .table-wrap {
+        width: 100% !important;
+        max-width: 100% !important;
+        overflow-x: hidden !important;
+    }
+
+    .admin-dashboard-mobile .table {
+        width: 100% !important;
+        min-width: 0 !important;
+        table-layout: fixed !important;
+    }
+
+    .admin-dashboard-mobile .table th,
+    .admin-dashboard-mobile .table td {
+        min-width: 0 !important;
+        width: auto !important;
+        padding: 16px 11px !important;
+        box-sizing: border-box !important;
+        vertical-align: middle !important;
+        overflow-wrap: anywhere;
+    }
+
+    .admin-dashboard-mobile .table th:nth-child(1),
+    .admin-dashboard-mobile .table td:nth-child(1) { width: 25% !important; }
+    .admin-dashboard-mobile .table th:nth-child(2),
+    .admin-dashboard-mobile .table td:nth-child(2) { width: 15% !important; }
+    .admin-dashboard-mobile .table th:nth-child(3),
+    .admin-dashboard-mobile .table td:nth-child(3) { width: 13% !important; }
+    .admin-dashboard-mobile .table th:nth-child(4),
+    .admin-dashboard-mobile .table td:nth-child(4) { width: 12% !important; }
+    .admin-dashboard-mobile .table th:nth-child(5),
+    .admin-dashboard-mobile .table td:nth-child(5) { width: 14% !important; }
+    .admin-dashboard-mobile .table th:nth-child(6),
+    .admin-dashboard-mobile .table td:nth-child(6) { width: 10% !important; }
+    .admin-dashboard-mobile .table th:nth-child(7),
+    .admin-dashboard-mobile .table td:nth-child(7) { width: 11% !important; }
+
+    .admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions {
+        display: flex !important;
+        flex-direction: column !important;
+        flex-wrap: nowrap !important;
+        align-items: stretch !important;
+        gap: 6px !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+    }
+
+    .admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions > .btn.small,
+    .admin-dashboard-mobile .table td:nth-child(7) .btn.small {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        height: auto !important;
+        min-height: 34px !important;
+        padding: 7px 8px !important;
+        white-space: normal !important;
+        line-height: 1.15 !important;
+        font-size: 11px !important;
+    }
+
+    .admin-dashboard-mobile .table td:nth-child(2) .btn,
+    .admin-dashboard-mobile .table td:nth-child(5) .btn {
+        max-width: 100% !important;
+        white-space: normal !important;
+    }
+}
+
+@media (max-width: 900px) {
+    .admin-dashboard-mobile .table-wrap {
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+    }
+    .admin-dashboard-mobile .table {
+        min-width: 980px !important;
+    }
+}
+
+/* DELETE APPOINTMENT MODAL */
+.delete-backdrop{position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(59,42,31,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .2s ease,visibility .2s ease;box-sizing:border-box}.delete-backdrop.open{opacity:1;visibility:visible;pointer-events:auto}.delete-modal{width:min(470px,100%);padding:28px;background:#FFFEFA;border:1px solid #E7CF82;border-radius:18px;box-shadow:0 25px 70px rgba(59,42,31,.25),0 8px 25px rgba(59,42,31,.12);box-sizing:border-box;transform:translateY(16px) scale(.98);transition:transform .2s ease}.delete-backdrop.open .delete-modal{transform:none}.delete-modal .eyebrow{margin:0 0 8px;color:#95701F;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}.delete-modal h2{margin:0 0 8px;color:#3B2A1F;font-size:24px}.delete-context{margin:0 0 16px;color:#755719;font-size:13px}.delete-warning{margin:0;padding:13px 14px;color:#7C3D39;background:#FDF1F0;border:1px solid #F1CCCC;border-radius:10px;font-size:12px;line-height:1.55}.delete-modal .actions{display:flex!important;align-items:center!important;justify-content:flex-end!important;gap:9px!important;margin-top:22px!important;padding:0!important}.delete-modal .actions .btn{width:auto!important;min-width:100px!important;min-height:38px!important;margin:0!important}.delete-modal .actions .btn.danger{color:#fff!important;background:#B04A45!important;border:1px solid #B04A45!important}.admin-dashboard-mobile .table td:nth-child(7)>.delete-open{display:flex!important;width:100%!important;min-width:0!important;min-height:34px!important;margin-top:6px!important;align-items:center!important;justify-content:center!important;padding:7px 8px!important;font-size:11px!important;box-sizing:border-box!important}@media(max-width:600px){.delete-backdrop{padding:14px}.delete-modal{padding:22px 18px;border-radius:15px}.delete-modal h2{font-size:21px}}
+
+.rejection-action-box{margin:16px 0;padding:14px;border:1px solid #E7CF82;border-radius:14px;background:#FFF9ED}.rejection-action-box>b{display:block;margin-bottom:10px;color:#3B2A1F}.rejection-option{display:flex;gap:10px;align-items:flex-start;padding:10px;border-radius:10px;cursor:pointer}.rejection-option:hover{background:#F6E8C8}.rejection-option input{margin-top:4px}.rejection-option span{display:block}.rejection-option strong{display:block;color:#3B2A1F}.rejection-option small{display:block;margin-top:3px;color:#755719;line-height:1.4}
+
+
+/* =========================================================
+   APPOINTMENTS — CLEAN LAYOUT / DESIGN ONLY
+   No PHP logic, actions, fields, or appointment behavior changed.
+========================================================= */
+.admin-dashboard-mobile .card.table-wrap {
+    padding: 24px !important;
+    border: 1px solid #E7CF82 !important;
+    border-radius: 20px !important;
+    background: #FFFEFA !important;
+    box-shadow: 0 10px 30px rgba(89, 66, 23, .07) !important;
+}
+
+/* Filter area */
+.admin-dashboard-mobile .live-filter-bar {
+    display: grid !important;
+    grid-template-columns: minmax(280px, 2fr) minmax(150px, 1fr) minmax(150px, 1fr) auto auto !important;
+    align-items: end !important;
+    gap: 12px !important;
+    width: 100% !important;
+    margin: 0 0 18px !important;
+    padding: 18px !important;
+    border: 1px solid #E7CF82 !important;
+    border-radius: 16px !important;
+    background: #FFF9ED !important;
+    box-sizing: border-box !important;
+}
+.admin-dashboard-mobile .live-filter-bar .field {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 7px !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+    color: #3B2A1F !important;
+    font-size: 13px !important;
+    font-weight: 700 !important;
+}
+.admin-dashboard-mobile .live-filter-bar input,
+.admin-dashboard-mobile .live-filter-bar select {
+    width: 100% !important;
+    height: 46px !important;
+    min-height: 46px !important;
+    margin: 0 !important;
+    padding: 0 14px !important;
+    color: #3B2A1F !important;
+    background: #FFFEFA !important;
+    border: 1px solid #E7CF82 !important;
+    border-radius: 11px !important;
+    box-shadow: none !important;
+    box-sizing: border-box !important;
+    font: inherit !important;
+    font-weight: 500 !important;
+    outline: none !important;
+}
+.admin-dashboard-mobile .live-filter-bar input:focus,
+.admin-dashboard-mobile .live-filter-bar select:focus {
+    border-color: #C9A646 !important;
+    box-shadow: 0 0 0 3px rgba(201, 166, 70, .12) !important;
+}
+.admin-dashboard-mobile .live-filter-bar [data-live-clear] {
+    height: 46px !important;
+    min-height: 46px !important;
+    min-width: 86px !important;
+    margin: 0 !important;
+    padding: 0 18px !important;
+    border-radius: 11px !important;
+    align-self: end !important;
+}
+.admin-dashboard-mobile .live-filter-meta {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-width: 68px !important;
+    height: 46px !important;
+    color: #755719 !important;
+    font-size: 12px !important;
+    white-space: nowrap !important;
+}
+
+/* Table shell */
+.admin-dashboard-mobile .table-wrap > .table {
+    border-collapse: separate !important;
+    border-spacing: 0 !important;
+    overflow: hidden !important;
+    border: 1px solid #F0DFA5 !important;
+    border-radius: 14px !important;
+    background: #FFFEFA !important;
+}
+.admin-dashboard-mobile .table thead th {
+    padding: 14px 12px !important;
+    color: #755719 !important;
+    background: #F6E8C8 !important;
+    border-bottom: 1px solid #DFC56F !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    line-height: 1.25 !important;
+    text-align: left !important;
+    white-space: nowrap !important;
+}
+.admin-dashboard-mobile .table tbody td {
+    padding: 18px 12px !important;
+    border-bottom: 1px solid #F0DFA5 !important;
+    color: #3B2A1F !important;
+    line-height: 1.55 !important;
+    vertical-align: middle !important;
+}
+.admin-dashboard-mobile .table tbody tr:last-child td {
+    border-bottom: 0 !important;
+}
+.admin-dashboard-mobile .table tbody tr:hover td {
+    background: #FFFCF4 !important;
+}
+
+/* Give important content a little more breathing room */
+@media (min-width: 1101px) {
+    .admin-dashboard-mobile .table th:nth-child(1),
+    .admin-dashboard-mobile .table td:nth-child(1) { width: 22% !important; }
+    .admin-dashboard-mobile .table th:nth-child(2),
+    .admin-dashboard-mobile .table td:nth-child(2) { width: 14% !important; }
+    .admin-dashboard-mobile .table th:nth-child(3),
+    .admin-dashboard-mobile .table td:nth-child(3) { width: 13% !important; }
+    .admin-dashboard-mobile .table th:nth-child(4),
+    .admin-dashboard-mobile .table td:nth-child(4) { width: 10% !important; }
+    .admin-dashboard-mobile .table th:nth-child(5),
+    .admin-dashboard-mobile .table td:nth-child(5) { width: 13% !important; }
+    .admin-dashboard-mobile .table th:nth-child(6),
+    .admin-dashboard-mobile .table td:nth-child(6) { width: 11% !important; }
+    .admin-dashboard-mobile .table th:nth-child(7),
+    .admin-dashboard-mobile .table td:nth-child(7) { width: 17% !important; }
+}
+
+/* Service/payment detail buttons */
+.admin-dashboard-mobile .table td:nth-child(2) .btn,
+.admin-dashboard-mobile .table td:nth-child(5) .btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: auto !important;
+    min-width: 96px !important;
+    min-height: 36px !important;
+    margin-top: 7px !important;
+    padding: 7px 11px !important;
+    border-radius: 10px !important;
+    font-size: 11px !important;
+    line-height: 1.25 !important;
+}
+
+/* Clean, compact action grid instead of one long vertical stack */
+@media (min-width: 901px) {
+    .admin-dashboard-mobile .table td:nth-child(7) {
+        padding-left: 10px !important;
+        padding-right: 10px !important;
+    }
+    .admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 7px !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 0 7px !important;
+    }
+    .admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions[style] {
+        display: grid !important;
+        margin: 0 0 7px !important;
+    }
+    .admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions > .btn.small,
+    .admin-dashboard-mobile .table td:nth-child(7) > .btn.small {
+        width: 100% !important;
+        min-width: 0 !important;
+        min-height: 35px !important;
+        height: 35px !important;
+        margin: 0 !important;
+        padding: 0 8px !important;
+        border-radius: 9px !important;
+        font-size: 10.5px !important;
+        line-height: 1 !important;
+        white-space: nowrap !important;
+    }
+    .admin-dashboard-mobile .table td:nth-child(7) > .delete-open {
+        display: flex !important;
+        width: 100% !important;
+        min-height: 35px !important;
+        margin: 0 !important;
+    }
+}
+
+/* Tablet: keep table usable without crushing columns */
+@media (max-width: 1100px) and (min-width: 901px) {
+    .admin-dashboard-mobile .card.table-wrap { padding: 18px !important; }
+    .admin-dashboard-mobile .live-filter-bar {
+        grid-template-columns: minmax(220px, 2fr) minmax(130px, 1fr) minmax(130px, 1fr) auto !important;
+    }
+    .admin-dashboard-mobile .live-filter-meta {
+        grid-column: 1 / -1 !important;
+        justify-content: flex-start !important;
+        height: auto !important;
+        min-height: 0 !important;
+    }
+}
+
+/* Phones */
+@media (max-width: 900px) {
+    .admin-dashboard-mobile .card.table-wrap {
+        padding: 14px !important;
+        border-radius: 16px !important;
+    }
+    .admin-dashboard-mobile .live-filter-bar {
+        grid-template-columns: 1fr 1fr !important;
+        padding: 14px !important;
+    }
+    .admin-dashboard-mobile .live-search-field { grid-column: 1 / -1 !important; }
+    .admin-dashboard-mobile .live-filter-bar [data-live-clear] { width: 100% !important; }
+    .admin-dashboard-mobile .live-filter-meta {
+        justify-content: flex-start !important;
+        min-width: 0 !important;
+    }
+    .admin-dashboard-mobile .table {
+        min-width: 1040px !important;
+    }
+}
+
+@media (max-width: 520px) {
+    .admin-dashboard-mobile .live-filter-bar {
+        grid-template-columns: 1fr !important;
+    }
+    .admin-dashboard-mobile .live-search-field,
+    .admin-dashboard-mobile .live-filter-meta {
+        grid-column: auto !important;
+    }
+}
+
+
+/* CLEAN ACTION STACK */
+.admin-dashboard-mobile .table td:nth-child(7) { min-width:190px !important; width:190px !important; }
+.admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions {
+ display:grid !important; grid-template-columns:repeat(2,minmax(78px,1fr)) !important; gap:8px !important; width:100% !important; min-width:0 !important;
+}
+.admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions > .btn.small { width:100% !important; min-width:0 !important; margin:0 !important; }
+.admin-dashboard-mobile .appointment-secondary-actions { display:grid !important; grid-template-columns:repeat(2,minmax(78px,1fr)); gap:8px; width:100%; margin-top:8px; }
+.admin-dashboard-mobile .appointment-secondary-actions > .delete-open { grid-column:2; grid-row:1; width:100% !important; min-width:0 !important; height:38px !important; margin:0 !important; }
+.admin-dashboard-mobile .appointment-message-form { grid-column:1 / -1; grid-row:2; width:100%; margin:0 !important; }
+.admin-dashboard-mobile .appointment-message-btn { width:100% !important; min-width:0 !important; height:38px !important; margin:0 !important; }
+.admin-dashboard-mobile .table td:nth-child(7) form.appointment-actions .reject-open { grid-column:1; }
+
+/* =========================================================
+   CLEAN APPOINTMENT ACTION BUTTON LAYOUT
+   Row 1: Approve + Reschedule
+   Row 2: Reject + Delete
+   Row 3: Extend Time (resources only)
+   Row 4: Message
+   ========================================================= */
+.admin-dashboard-mobile .appointment-action-stack {
+    width: 184px;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 auto;
+}
+
+.admin-dashboard-mobile .appointment-actions-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(82px, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+.admin-dashboard-mobile .appointment-actions-grid > .btn,
+.admin-dashboard-mobile .appointment-action-stack > .btn,
+.admin-dashboard-mobile .appointment-message-btn {
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 38px !important;
+    height: 38px !important;
+    margin: 0 !important;
+    padding: 7px 8px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-align: center !important;
+    line-height: 1.15 !important;
+    white-space: nowrap !important;
+    box-sizing: border-box !important;
+}
+
+.admin-dashboard-mobile .appointment-message-form {
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+.admin-dashboard-mobile .approved-actions-grid .delete-open {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 760px) {
+    .admin-dashboard-mobile .appointment-action-stack {
+        width: 100%;
+        min-width: 174px;
+    }
+}
+
+
+/* =========================================================
+   FINAL APPOINTMENT TABLE FIT + ACTIONS LAYOUT
+   Fits the desktop content area without cutting off Actions.
+   ========================================================= */
+.admin-dashboard-mobile .table-wrap {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    overflow-y: visible !important;
+    -webkit-overflow-scrolling: touch;
+}
+
+.admin-dashboard-mobile .table {
+    width: 100% !important;
+    min-width: 980px !important;
+    table-layout: fixed !important;
+}
+
+/* Balanced widths so every column fits, including Actions. */
+.admin-dashboard-mobile .table th:nth-child(1),
+.admin-dashboard-mobile .table td:nth-child(1) { width: 22% !important; }
+.admin-dashboard-mobile .table th:nth-child(2),
+.admin-dashboard-mobile .table td:nth-child(2) { width: 15% !important; }
+.admin-dashboard-mobile .table th:nth-child(3),
+.admin-dashboard-mobile .table td:nth-child(3) { width: 13% !important; }
+.admin-dashboard-mobile .table th:nth-child(4),
+.admin-dashboard-mobile .table td:nth-child(4) { width: 10% !important; }
+.admin-dashboard-mobile .table th:nth-child(5),
+.admin-dashboard-mobile .table td:nth-child(5) { width: 13% !important; min-width: 0 !important; }
+.admin-dashboard-mobile .table th:nth-child(6),
+.admin-dashboard-mobile .table td:nth-child(6) { width: 10% !important; min-width: 0 !important; }
+.admin-dashboard-mobile .table th:nth-child(7),
+.admin-dashboard-mobile .table td:nth-child(7) {
+    width: 17% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+    vertical-align: middle !important;
+    white-space: normal !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+}
+
+.admin-dashboard-mobile .appointment-action-stack {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 7px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+}
+
+.admin-dashboard-mobile .appointment-actions-grid {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+    gap: 6px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+}
+
+/* csrf + hidden view + hidden id are children 1-3; visible buttons begin at 4. */
+.admin-dashboard-mobile .appointment-actions-grid > :nth-child(3) { grid-column: 1 !important; grid-row: 1 !important; }
+.admin-dashboard-mobile .appointment-actions-grid > :nth-child(4) { grid-column: 2 !important; grid-row: 1 !important; }
+.admin-dashboard-mobile .appointment-actions-grid > :nth-child(5) { grid-column: 1 !important; grid-row: 2 !important; }
+.admin-dashboard-mobile .appointment-actions-grid > :nth-child(6) { grid-column: 2 !important; grid-row: 2 !important; }
+
+.admin-dashboard-mobile .appointment-actions-grid > .btn,
+.admin-dashboard-mobile .appointment-action-stack > .btn,
+.admin-dashboard-mobile .appointment-message-btn {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 36px !important;
+    min-height: 36px !important;
+    margin: 0 !important;
+    padding: 0 5px !important;
+    border-radius: 10px !important;
+    box-sizing: border-box !important;
+    font-family: inherit !important;
+    font-size: 10px !important;
+    font-weight: 600 !important;
+    line-height: 1 !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+}
+
+.admin-dashboard-mobile .appointment-message-form {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+.admin-dashboard-mobile .appointment-message-btn { width: 100% !important; }
+
+/* Approved rows remain contained inside the same Actions width. */
+.admin-dashboard-mobile .approved-actions-grid > :nth-child(3) { grid-column: 1 !important; grid-row: 1 !important; }
+.admin-dashboard-mobile .approved-actions-grid > :nth-child(4) { grid-column: 2 !important; grid-row: 1 !important; }
+.admin-dashboard-mobile .approved-actions-grid > :nth-child(5) { grid-column: 1 / -1 !important; grid-row: 2 !important; }
+
+/* Keep cell content from forcing the table wider than intended. */
+.admin-dashboard-mobile .table td {
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+    .admin-dashboard-mobile .table {
+        min-width: 940px !important;
+    }
+
+    .admin-dashboard-mobile .appointment-actions-grid {
+        gap: 5px !important;
+    }
+
+    .admin-dashboard-mobile .appointment-actions-grid > .btn,
+    .admin-dashboard-mobile .appointment-message-btn {
+        height: 34px !important;
+        min-height: 34px !important;
+        padding: 0 4px !important;
+        font-size: 9px !important;
+    }
+}
+
+
+/* FINAL DESKTOP FIT — layout/design only */
+@media (min-width: 1101px) {
+  .admin-dashboard-mobile .table-wrap { width:100% !important; max-width:100% !important; overflow-x:hidden !important; box-sizing:border-box !important; }
+  .admin-dashboard-mobile .table { width:100% !important; min-width:0 !important; max-width:100% !important; table-layout:fixed !important; }
+  .admin-dashboard-mobile .table th:nth-child(1), .admin-dashboard-mobile .table td:nth-child(1) { width:21% !important; }
+  .admin-dashboard-mobile .table th:nth-child(2), .admin-dashboard-mobile .table td:nth-child(2) { width:13% !important; }
+  .admin-dashboard-mobile .table th:nth-child(3), .admin-dashboard-mobile .table td:nth-child(3) { width:13% !important; }
+  .admin-dashboard-mobile .table th:nth-child(4), .admin-dashboard-mobile .table td:nth-child(4) { width:10% !important; }
+  .admin-dashboard-mobile .table th:nth-child(5), .admin-dashboard-mobile .table td:nth-child(5) { width:13% !important; }
+  .admin-dashboard-mobile .table th:nth-child(6), .admin-dashboard-mobile .table td:nth-child(6) { width:10% !important; }
+  .admin-dashboard-mobile .table th:nth-child(7), .admin-dashboard-mobile .table td:nth-child(7) { width:20% !important; min-width:0 !important; padding-left:7px !important; padding-right:7px !important; overflow:visible !important; }
+  .admin-dashboard-mobile .appointment-action-stack, .admin-dashboard-mobile .appointment-actions-grid, .admin-dashboard-mobile .appointment-message-form { width:100% !important; min-width:0 !important; max-width:100% !important; box-sizing:border-box !important; }
+  .admin-dashboard-mobile .appointment-actions-grid { display:grid !important; grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:7px !important; }
+  .admin-dashboard-mobile .appointment-actions-grid > .btn, .admin-dashboard-mobile .appointment-message-btn { width:100% !important; min-width:0 !important; max-width:100% !important; height:36px !important; min-height:36px !important; padding:0 4px !important; font-size:9.5px !important; white-space:nowrap !important; overflow:visible !important; box-sizing:border-box !important; }
+}
+
+/* =========================================================
+   SERVICES / RESOURCES SWITCH
+========================================================= */
+.appointment-type-tabs{
+    display:inline-flex;
+    align-items:center;
+    gap:4px;
+    margin:0 0 18px;
+    padding:4px;
+    background:#FAF3D7;
+    border:1px solid #E7CF82;
+    border-radius:999px;
+}
+.appointment-type-tab{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:8px;
+    min-height:40px;
+    padding:0 18px;
+    border-radius:999px;
+    color:#594217;
+    text-decoration:none;
+    font-size:13px;
+    font-weight:700;
+    transition:background .18s ease,color .18s ease,box-shadow .18s ease;
+}
+.appointment-type-tab:hover{background:#F0DFA5;}
+.appointment-type-tab.is-active{
+    color:#FFFEFA;
+    background:#3B2A1F;
+    box-shadow:0 2px 7px rgba(59,42,31,.18);
+}
+.appointment-type-count{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    min-width:23px;
+    height:23px;
+    padding:0 7px;
+    border-radius:999px;
+    background:rgba(255,255,255,.2);
+    font-size:11px;
+}
+.appointment-type-tab:not(.is-active) .appointment-type-count{
+    color:#755719;
+    background:#FFF9ED;
+}
+@media(max-width:600px){
+    .appointment-type-tabs{display:flex;width:100%;}
+    .appointment-type-tab{flex:1;padding:0 12px;}
+}
+
+.admin-dashboard-mobile .table .badge.scheduled_pending {
+    color: #8A5A12 !important;
+    background: #FFF2D6 !important;
+    border: 1px solid #E7C77A !important;
+}
+
+/* Parishioner accepted the proposed schedule — admin notification modal */
+.reschedule-accepted-backdrop{position:fixed;inset:0;z-index:100500;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(35,26,20,.58);backdrop-filter:blur(3px)}
+.reschedule-accepted-backdrop[hidden]{display:none!important}
+.reschedule-accepted-modal{position:relative;width:min(100%,460px);padding:30px 26px;background:#fffefa;border:1px solid #dfc56f;border-radius:20px;box-shadow:0 24px 70px rgba(35,26,20,.28);text-align:center;color:#3b2a1f}
+.reschedule-accepted-icon{display:grid;place-items:center;width:58px;height:58px;margin:0 auto 14px;border-radius:50%;background:#e8f4e9;color:#26734d;font-size:30px;font-weight:700}
+.reschedule-accepted-modal h2{margin:0 0 10px;color:#3b2a1f;font-size:23px;line-height:1.25}
+.reschedule-accepted-modal p{margin:0 0 18px;color:#6b5a49;line-height:1.6;font-size:14px}
+.reschedule-accepted-modal .notice-message{padding:13px 14px;margin:0 0 20px;background:#faf6ea;border:1px solid #eadfc4;border-radius:12px;text-align:left;overflow-wrap:anywhere}
+.reschedule-accepted-modal .btn{min-width:130px}
 
 </style>
+
+<style>
+/* =========================================================
+   APPOINTMENT ACTIONS — AUTO ORGANIZED
+   Buttons wrap automatically instead of overlapping.
+========================================================= */
+.appointments-table th:last-child,
+.appointments-table td:last-child {
+    min-width: 235px;
+    width: 235px;
+    vertical-align: middle;
+}
+
+.appointment-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px !important;
+    width: 100%;
+    min-width: 0;
+}
+
+.appointment-actions > form,
+.appointment-actions > a,
+.appointment-actions > button {
+    flex: 1 1 calc(50% - 4px);
+    width: auto !important;
+    min-width: 92px;
+    max-width: none;
+    margin: 0 !important;
+}
+
+.appointment-actions > form {
+    display: flex;
+}
+
+.appointment-actions > form > button {
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+.appointment-actions .btn,
+.appointment-actions button,
+.appointment-actions a {
+    box-sizing: border-box;
+    min-height: 38px;
+    padding: 8px 10px;
+    white-space: nowrap;
+    text-align: center;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Message uses a clean full row after the paired action buttons. */
+.appointment-actions .message-btn,
+.appointment-actions a[href*="messages"] {
+    flex-basis: 100%;
+    width: 100% !important;
+}
+
+@media (max-width: 1250px) {
+    .appointments-table th:last-child,
+    .appointments-table td:last-child {
+        min-width: 220px;
+        width: 220px;
+    }
+}
+
+@media (max-width: 760px) {
+    .appointments-table th:last-child,
+    .appointments-table td:last-child {
+        min-width: 200px;
+        width: 200px;
+    }
+
+    .appointment-actions > form,
+    .appointment-actions > a,
+    .appointment-actions > button {
+        flex: 1 1 100%;
+    }
+}
+</style>
+
+<style>
+/* Preferred visual order without changing any PHP action logic. */
+.appointment-actions .action-reschedule { order: 10; }
+.appointment-actions .action-delete     { order: 20; }
+.appointment-actions .action-complete   { order: 30; }
+.appointment-actions .action-approve    { order: 10; }
+.appointment-actions .action-reject     { order: 20; }
+.appointment-actions .message-btn,
+.appointment-actions .action-message    { order: 100; }
+</style>
+
+<style>
+/* FINAL APPROVED-APPOINTMENT ACTION LAYOUT
+   Pending/resubmitted rows are intentionally left unchanged. */
+.admin-dashboard-mobile .approved-actions-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+}
+
+/* Delete first, Reschedule second */
+.admin-dashboard-mobile .approved-actions-grid .delete-open {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+.admin-dashboard-mobile .approved-actions-grid .reschedule-open {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+/* Complete gets its own clean full-width row */
+.admin-dashboard-mobile .approved-actions-grid .action-complete {
+    grid-column: 1 / -1 !important;
+    grid-row: 2 !important;
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+/* Message remains below the approved action grid */
+.admin-dashboard-mobile .approved-actions-grid + .appointment-message-form {
+    width: 100% !important;
+    margin-top: 8px !important;
+}
+
+.admin-dashboard-mobile .approved-actions-grid + .appointment-message-form .appointment-message-btn {
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+@media (max-width: 520px) {
+    .admin-dashboard-mobile .approved-actions-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}
+</style>
+
+<style>
+/* =========================================================
+   FINAL STATUS COLUMN ALIGNMENT FIX
+   Keeps long rescheduling statuses inside column 6.
+========================================================= */
+.admin-dashboard-mobile .appointments-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+}
+
+.admin-dashboard-mobile .appointments-table th:nth-child(6),
+.admin-dashboard-mobile .appointments-table td:nth-child(6) {
+    text-align: center !important;
+    vertical-align: middle !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+    box-sizing: border-box !important;
+}
+
+.admin-dashboard-mobile .appointments-table td:nth-child(6) {
+    overflow: hidden !important;
+    overflow-wrap: normal !important;
+}
+
+.admin-dashboard-mobile .appointments-table td:nth-child(6) .badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-wrap: wrap !important;
+    width: fit-content !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    min-height: 30px !important;
+    margin: 0 auto !important;
+    padding: 7px 9px !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    word-break: normal !important;
+    text-align: center !important;
+    line-height: 1.25 !important;
+    box-sizing: border-box !important;
+}
+
+.admin-dashboard-mobile .appointments-table td:nth-child(6) .badge::before {
+    flex: 0 0 7px !important;
+    width: 7px !important;
+    min-width: 7px !important;
+    height: 7px !important;
+    min-height: 7px !important;
+    margin-right: 6px !important;
+}
+
+/* Desktop: give Status enough room without pushing Actions off-screen. */
+@media (min-width: 1101px) {
+    .admin-dashboard-mobile .appointments-table {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        table-layout: fixed !important;
+    }
+
+    .admin-dashboard-mobile .appointments-table th:nth-child(1),
+    .admin-dashboard-mobile .appointments-table td:nth-child(1) { width: 20% !important; }
+    .admin-dashboard-mobile .appointments-table th:nth-child(2),
+    .admin-dashboard-mobile .appointments-table td:nth-child(2) { width: 12% !important; }
+    .admin-dashboard-mobile .appointments-table th:nth-child(3),
+    .admin-dashboard-mobile .appointments-table td:nth-child(3) { width: 12% !important; }
+    .admin-dashboard-mobile .appointments-table th:nth-child(4),
+    .admin-dashboard-mobile .appointments-table td:nth-child(4) { width: 9% !important; }
+    .admin-dashboard-mobile .appointments-table th:nth-child(5),
+    .admin-dashboard-mobile .appointments-table td:nth-child(5) { width: 12% !important; }
+    .admin-dashboard-mobile .appointments-table th:nth-child(6),
+    .admin-dashboard-mobile .appointments-table td:nth-child(6) { width: 15% !important; }
+    .admin-dashboard-mobile .appointments-table th:nth-child(7),
+    .admin-dashboard-mobile .appointments-table td:nth-child(7) { width: 20% !important; }
+}
+
+/* Smaller screens: preserve readable columns and allow horizontal scrolling. */
+@media (max-width: 1100px) {
+    .admin-dashboard-mobile .table-wrap {
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+    }
+    .admin-dashboard-mobile .appointments-table {
+        min-width: 1040px !important;
+        table-layout: fixed !important;
+    }
+    .admin-dashboard-mobile .appointments-table th:nth-child(6),
+    .admin-dashboard-mobile .appointments-table td:nth-child(6) {
+        width: 150px !important;
+        min-width: 150px !important;
+    }
+}
+</style>
+
+<style>
+/* =========================================================
+   PAYMENT SUMMARY — row pill, modal table
+========================================================= */
+.pay-pill{display:inline-block;margin:4px 0;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid}
+.pay-pill.pay-paid{color:#26734D;background:#EAF5ED;border-color:#C6E2CF}
+.pay-pill.pay-partial{color:#8A5A12;background:#FFF2D6;border-color:#E7C77A}
+.pay-pill.pay-unpaid{color:#A33A3A;background:#FDECEC;border-color:#F2CACA}
+
+.pay-breakdown{width:100%;border-collapse:collapse;font-size:14px;color:#3B2A1F}
+.pay-breakdown td{padding:9px 0;border-bottom:1px solid #F0DFA5}
+.pay-breakdown td:last-child{text-align:right;font-weight:600}
+.pay-breakdown tr.total td{font-weight:700;border-bottom:2px solid #DFC56F}
+.pay-breakdown tr.balance td{font-weight:700;color:#A33A3A;border-bottom:0}
+
+/* Payment column layout */
+.admin-dashboard-mobile .pay-cell{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0;text-align:left}
+.pay-total-row{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.pay-total{font-size:15px;line-height:1.2;color:#3B2A1F}
+.pay-cell .pay-pill{margin:0;padding:3px 9px;font-size:10.5px}
+.pay-figures{display:grid;gap:4px;padding:8px 10px;border:1px solid #F0DFA5;border-radius:10px;background:#FFF9ED;font-size:11.5px}
+.pay-figures>div{display:flex;justify-content:space-between;gap:8px}
+.pay-figures span{color:#755719}
+.pay-figures b{color:#3B2A1F}
+.pay-figures b.ok{color:#26734D}
+.pay-figures b.due{color:#A33A3A}
+.pay-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px}
+.pay-meta .pay-method{font-size:12px;font-weight:700;color:#3B2A1F}
+.pay-meta .pay-status{padding:2px 8px;border-radius:999px;border:1px solid #DDD6CE;background:#F2EFEB;color:#665E55;text-transform:capitalize}
+.pay-meta .pay-status.verified{color:#26734D;background:#EAF5ED;border-color:#C6E2CF}
+.pay-meta .pay-status.pending{color:#8A5A12;background:#FFF2D6;border-color:#E7C77A}
+.pay-meta .pay-status.rejected{color:#A33A3A;background:#FDECEC;border-color:#F2CACA}
+.pay-cell-actions{display:flex;flex-direction:column;gap:6px}
+.pay-cell-actions form{margin:0 !important}
+.admin-dashboard-mobile .table td:nth-child(5) .pay-cell .btn{display:flex !important;width:100% !important;min-width:0 !important;min-height:32px !important;margin:0 !important;padding:6px 8px !important;font-size:11px !important}
+
+/* Give the Payment column a little more room on desktop */
+@media (min-width:1101px){
+  .admin-dashboard-mobile .appointments-table th:nth-child(1),
+  .admin-dashboard-mobile .appointments-table td:nth-child(1){width:18% !important}
+  .admin-dashboard-mobile .appointments-table th:nth-child(5),
+  .admin-dashboard-mobile .appointments-table td:nth-child(5){width:15% !important}
+  .admin-dashboard-mobile .appointments-table th:nth-child(6),
+  .admin-dashboard-mobile .appointments-table td:nth-child(6){width:14% !important}
+}
+</style>
+
 </head>
-<body class="admin-dashboard-mobile">
+
+<body
+    data-live-role="admin"
+    data-live-page="dashboard"
+    class="admin-dashboard-mobile"
+>
+
+<?php if (!empty($rescheduleAcceptedNotice)): ?>
+<div class="reschedule-accepted-backdrop" id="rescheduleAcceptedBackdrop" role="presentation">
+  <section class="reschedule-accepted-modal" role="dialog" aria-modal="true"
+           aria-labelledby="rescheduleAcceptedTitle" aria-describedby="rescheduleAcceptedMessage">
+    <div class="reschedule-accepted-icon" aria-hidden="true">✓</div>
+    <h2 id="rescheduleAcceptedTitle">Parishioner Accepted the New Schedule</h2>
+    <p>The parishioner has confirmed the schedule proposed by the parish office.</p>
+    <div class="notice-message" id="rescheduleAcceptedMessage">
+      <?= e((string)$rescheduleAcceptedNotice['message']) ?>
+    </div>
+    <button type="button" class="btn" id="rescheduleAcceptedClose">View Appointment</button>
+  </section>
+</div>
+<script>
+(function () {
+    const backdrop = document.getElementById('rescheduleAcceptedBackdrop');
+    const closeButton = document.getElementById('rescheduleAcceptedClose');
+    if (!backdrop || !closeButton) return;
+    function closeNotice() {
+        backdrop.remove();
+    }
+    closeButton.addEventListener('click', closeNotice);
+    backdrop.addEventListener('click', function (event) {
+        if (event.target === backdrop) closeNotice();
+    });
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') closeNotice();
+    }, { once: true });
+    closeButton.focus();
+})();
+</script>
+<?php endif; ?>
+
 <div class="shell">
+
 <?php include 'includes/sidebar.php'; ?>
+
 <main class="main">
 
+<!-- HEADER -->
 <header class="topbar">
+
     <div class="dashboard-heading">
-        <div class="eyebrow">Facilities</div>
-        <h1>Resources</h1>
+
+        <div class="eyebrow">Management</div>
+
+        <h1>Appointments</h1>
+
+        <div class="dashboard-bible-verse">
+            <span class="verse-ornament" aria-hidden="true">✦</span>
+            <span class="verse-quote">“Let all things be done decently and in order.”</span>
+            <span class="verse-reference">— 1 Corinthians 14:40</span>
+        </div>
+
     </div>
+
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <a class="btn light" href="admin-dashboard.php">← Back to dashboard</a>
-        <button type="button" class="btn" id="openResourceModal">+ Add Resource</button>
     </div>
+
 </header>
 
-<?php if ($m=flash('success')): ?><div class="notice"><?=e($m)?></div><?php endif; ?>
-<?php if ($m=flash('error')): ?><div class="notice error"><?=e($m)?></div><?php endif; ?>
+<!-- FLASH MESSAGES -->
+<?php if ($m = flash('success')): ?>
+    <div class="notice"><?=e($m)?></div>
+<?php endif; ?>
 
-<section class="admin-resources-mobile" data-live-scope>
-    <div class="live-filter-bar">
-        <label class="field live-search-field">Search resources
-            <input class="search" type="search" data-live-search placeholder="Start typing to filter...">
-        </label>
-        <button type="button" class="btn light" data-live-clear>Clear</button>
-        <span class="live-filter-meta" data-live-count></span>
-    </div>
+<?php if ($m = flash('error')): ?>
+    <div class="notice error"><?=e($m)?></div>
+<?php endif; ?>
 
-    <div class="grid three" data-live-list>
-        <div class="card live-empty" data-live-empty hidden>No resources match your search.</div>
-        <?php if (!$rows): ?>
-        <div class="card">
-            <p class="muted">No parish resources are currently available.</p>
+<!-- APPOINTMENTS TABLE -->
+<section class="card table-wrap" data-live-scope>
+
+<nav class="appointment-type-tabs" aria-label="Appointment type">
+    <a
+        class="appointment-type-tab <?= !$isResources ? 'is-active' : '' ?>"
+        href="appointments.php?view=services"
+        <?= !$isResources ? 'aria-current="page"' : '' ?>
+    >
+        Services
+        <span class="appointment-type-count"><?= $countServices ?></span>
+    </a>
+
+    <a
+        class="appointment-type-tab <?= $isResources ? 'is-active' : '' ?>"
+        href="appointments.php?view=resources"
+        <?= $isResources ? 'aria-current="page"' : '' ?>
+    >
+        Resources
+        <span class="appointment-type-count"><?= $countResources ?></span>
+    </a>
+</nav>
+
+<!-- FILTERS -->
+<div class="live-filter-bar">
+
+    <label class="field live-search-field">
+        Search
+        <input
+            class="search"
+            type="search"
+            data-live-search
+            placeholder="<?= $isResources
+                ? 'Search reference, parishioner, resource, celebration...'
+                : 'Search reference, parishioner, service...' ?>"
+        >
+    </label>
+
+    <label class="field">
+        Status
+        <select data-live-filter="status">
+            <option value="">All statuses</option>
+            <?php foreach (['pending','approved','rejected','completed','cancelled'] as $x): ?>
+                <option value="<?=$x?>"><?=ucfirst($x)?></option>
+            <?php endforeach; ?>
+        </select>
+    </label>
+
+    <label class="field">
+        Payment
+        <select data-live-filter="payment">
+            <option value="">All payments</option>
+            <option value="cash">Cash</option>
+            <option value="online">Online</option>
+        </select>
+    </label>
+
+    <button type="button" class="btn light" data-live-clear>Clear</button>
+
+    <span class="live-filter-meta" data-live-count></span>
+
+</div>
+
+<!-- TABLE -->
+<table class="appointments-table table">
+
+<thead>
+<tr>
+    <th>Reference / Person</th>
+    <th><?= $isResources ? 'Resource' : 'Service' ?></th>
+    <th>Schedule</th>
+    <th><?= $isResources ? 'Celebration' : 'Resource' ?></th>
+    <th>Payment</th>
+    <th>Status</th>
+    <th>Actions</th>
+</tr>
+</thead>
+
+<tbody data-live-list>
+
+<tr data-live-empty class="live-empty" hidden>
+    <td colspan="7">No appointments match your search or filters.</td>
+</tr>
+
+<?php foreach ($rows as $a): ?>
+
+<?php
+    // Extend Time is available for pending/approved resource bookings only.
+    $canExtend = $isResources && in_array((string)$a['status'], ['pending','approved'], true);
+
+    // Current payment position (paid online, paid at office, balance)
+    // passed to the Extend Time modal.
+    $psx = paymentSummary($a);
+?>
+
+<tr
+    data-live-item
+    data-appointment-type="<?= $isResources ? 'resource' : 'service' ?>"
+    data-status="<?= e(strtolower(trim((string)($a['status'] ?? '')))) ?>"
+    data-payment="<?= e(strtolower(trim((string)($a['payment_method'] ?? 'cash')))) ?>"
+    data-search="<?=e(strtolower(
+        $a['reference_no'] . ' ' .
+        $a['person'] . ' ' .
+        $a['email'] . ' ' .
+        ($a['service_name'] ?? '') . ' ' .
+        ($a['resource_name'] ?? '') . ' ' .
+        ($a['celebration_type'] ?? '') . ' ' .
+        $a['appointment_date']
+    ))?>"
+>
+
+<!-- REFERENCE / PERSON -->
+<td>
+    <b><?=e($a['reference_no'])?></b>
+    <br>
+    <?=e($a['person'])?>
+
+    <?php if ($a['status'] === 'rejected' && $a['admin_note']): ?>
+        <div class="reason-preview">
+            <b>Reason:</b>
+            <?=e($a['admin_note'])?>
         </div>
+    <?php endif; ?>
+</td>
+
+<!-- SERVICE / RESOURCE -->
+<td>
+    <?php if ($isResources): ?>
+        <b><?= e((string)($a['resource_name'] ?? 'Resource')) ?></b>
+        <br>
+        <small class="muted">Resource booking</small>
+    <?php else: ?>
+        <?= e((string)($a['service_name'] ?? '—')) ?>
+
+        <?php
+        $serviceKey = strtolower(trim((string)($a['service_name'] ?? '')));
+        $serviceDetailsPages = [
+            'wedding'        => 'wedding-details.php',
+            'baptism'        => 'baptism-details.php',
+            'mass intention' => 'mass-intention-details.php',
+            'funeral'        => 'funeral-details.php',
+            'blessing'       => 'blessing-details.php',
+        ];
+        $detailsFile = $serviceDetailsPages[$serviceKey] ?? 'appointment-details.php';
+        $detailsLabel = trim((string)($a['service_name'] ?? '')) !== ''
+            ? trim((string)$a['service_name']) . ' details'
+            : 'View details';
+        ?>
+
+        <br>
+        <a
+            class="btn light small"
+            href="<?= e($detailsFile) ?>?id=<?= (int)$a['id'] ?>"
+        >
+            <?= e($detailsLabel) ?>
+        </a>
+    <?php endif; ?>
+</td>
+
+<!-- SCHEDULE -->
+<td>
+    <?=date('M j, Y', strtotime($a['appointment_date']))?>
+    <br>
+    <?=date('g:i A', strtotime($a['start_time']))?>
+    –
+    <?=date('g:i A', strtotime($a['end_time']))?>
+</td>
+
+<!-- RESOURCE / CELEBRATION -->
+<td>
+    <?php if ($isResources): ?>
+        <?= e(trim((string)($a['celebration_type'] ?? '')) !== ''
+            ? (string)$a['celebration_type']
+            : '—') ?>
+    <?php else: ?>
+        <?= e((string)($a['resource_name'] ?? '—')) ?>
+    <?php endif; ?>
+</td>
+
+<!-- PAYMENT -->
+<td>
+<?php $ps = paymentSummary($a); ?>
+<div class="pay-cell">
+
+    <?php if ($ps['total'] > 0): ?>
+
+        <div class="pay-figures">
+            <div><span>Paid</span><b class="ok">₱<?= number_format($ps['paid'], 2) ?></b></div>
+            <div><span>Balance</span><b class="<?= $ps['balance'] > 0.004 ? 'due' : 'ok' ?>">₱<?= number_format($ps['balance'], 2) ?></b></div>
+        </div>
+
+        <button type="button" class="btn light small payment-open"
+            data-id="<?= (int)$a['id'] ?>"
+            data-ref="<?= e((string)$a['reference_no']) ?>"
+            data-person="<?= e((string)$a['person']) ?>"
+            data-method="<?= e((string)($a['payment_method'] ?? 'cash')) ?>"
+            data-base="<?= e((string)$ps['base']) ?>"
+            data-hall="<?= e((string)$ps['hall']) ?>"
+            data-ext="<?= e((string)$ps['ext']) ?>"
+            data-total="<?= e((string)$ps['total']) ?>"
+            data-paid="<?= e((string)$ps['paid']) ?>"
+            data-online="<?= e((string)$ps['onlinePaid']) ?>"
+            data-office="<?= e((string)$ps['officePaid']) ?>"
+            data-balance="<?= e((string)$ps['balance']) ?>"
+            data-state="<?= e($ps['state']) ?>"
+            data-breakdown="<?= e((string)($a['hall_breakdown'] ?? '')) ?>">
+            Payment summary
+        </button>
+
+    <?php endif; ?>
+
+    <?php
+    $needsVerify = (($a['payment_method'] ?? '') === 'online') && (($a['payment_status'] ?? '') === 'pending');
+    ?>
+    <?php if (!empty($a['receipt_path']) || $needsVerify): ?>
+    <div class="pay-cell-actions">
+
+        <?php if (!empty($a['receipt_path'])): ?>
+            <a class="btn light small" target="_blank" href="receipt.php?id=<?= (int)$a['id'] ?>">View receipt</a>
         <?php endif; ?>
 
-        <?php foreach($rows as $r): ?>
-        <?php $isAvailable = $r['status'] === 'available'; ?>
-        <article class="card parish-resource-card"
-                 data-live-item
-                 data-search="<?=e(strtolower($r['name'].' '.($r['description']??'').' '.$r['status']))?>">
+        <?php if ($needsVerify): ?>
+            <form method="post">
+                <?= csrf_field() ?>
+                <input type="hidden" name="view" value="<?= e($view) ?>">
+                <input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
+                <button class="btn small" name="action" value="verify_payment">Verify payment</button>
+            </form>
+        <?php endif; ?>
 
-            <div class="resource-status <?= $isAvailable ? 'available' : 'unavailable' ?>">
-                <?= $isAvailable ? 'Available' : 'Unavailable' ?>
-            </div>
-
-            <h2><?=e($r['name'])?></h2>
-
-            <p class="muted parish-resource-description">
-                <?=e($r['description'] ?: 'No description provided.')?>
-            </p>
-
-            <div class="resource-information">
-                <span class="resource-capacity">
-                    Capacity <strong><?= (int)$r['capacity'] ?></strong> people
-                </span>
-            </div>
-
-            <div class="actions resource-card-actions admin-resource-actions">
-                <button
-                    type="button"
-                    class="btn small resource-book-btn"
-                    data-id="<?= (int)$r['id'] ?>"
-                    data-name="<?= e($r['name']) ?>"
-                    data-capacity="<?= (int)$r['capacity'] ?>"
-                    data-resource-id="<?= (int)$r['id'] ?>"
-                    data-resource-name="<?= e($r['name']) ?>"
-                    data-resource-capacity="<?= (int)$r['capacity'] ?>"
-                    <?= !$isAvailable ? 'disabled' : '' ?>
-                >Book</button>
-                <button type="button" class="btn light small resource-edit-btn"
-                    data-id="<?= (int)$r['id'] ?>"
-                    data-name="<?=e($r['name'])?>"
-                    data-capacity="<?= (int)$r['capacity'] ?>"
-                    data-description="<?=e($r['description'])?>">Edit</button>
-
-                <form method="post"><?=csrf_field()?>
-                    <input type="hidden" name="action" value="toggle">
-                    <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
-                    <button class="btn light small"><?= $isAvailable ? 'Deactivate' : 'Activate' ?></button>
-                </form>
-
-                <button type="button"
-                    class="btn danger small resource-delete-btn"
-                    data-id="<?= (int)$r['id'] ?>"
-                    data-name="<?= e($r['name']) ?>">Delete</button>
-            </div>
-        </article>
-        <?php endforeach; ?>
     </div>
-</section>
+    <?php endif; ?>
 
-<div class="resource-modal" id="resourceModal" aria-hidden="true">
-    <div class="resource-modal-dialog">
-        <div class="resource-modal-head">
-            <div><div class="eyebrow" id="resourceModalEyebrow">New resource</div><h2 id="resourceModalTitle">Add resource</h2></div>
-            <button type="button" class="resource-modal-close" data-close-resource>×</button>
-        </div>
-        <form method="post" class="form-grid" id="resourceForm">
-            <?=csrf_field()?>
-            <input type="hidden" name="action" value="save">
-            <input type="hidden" name="id" id="resourceId" value="0">
-            <label class="field">Name<input name="name" id="resourceName" required></label>
-            <label class="field">Capacity<input type="number" name="capacity" id="resourceCapacity" min="1" required value="1"></label>
-            <label class="field full">Description<textarea name="description" id="resourceDescription" rows="4"></textarea></label>
-            <div class="modal-actions full">
-                <button class="btn light" type="button" data-close-resource>Cancel</button>
-                <button class="btn" id="resourceSubmit">Add resource</button>
-            </div>
-        </form>
-    </div>
 </div>
+</td>
 
-
-
-<div class="resource-modal" id="approveBookingModal" aria-hidden="true">
-    <div class="resource-modal-dialog" style="width:min(560px,calc(100vw - 32px))">
-        <div class="resource-modal-head">
-            <div>
-                <div class="eyebrow">Appointment Decision</div>
-                <h2>Approve appointment?</h2>
-                <p class="reject-booking-summary" id="approveBookingSummary">—</p>
-            </div>
-            <button type="button" class="resource-modal-close" data-close-approve>×</button>
-        </div>
-
-        <div style="padding:16px;border:1px solid #E7CF82;background:#FFF9ED;border-radius:15px;color:#5A4030;line-height:1.55">
-            Are you sure you want to approve this resource booking? The parishioner will be notified and an email will be sent using the existing notification system.
-        </div>
-
-        <form method="post" id="approveBookingForm">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="approve_booking">
-            <input type="hidden" name="id" id="approveBookingId">
-
-            <div class="reject-modal-actions">
-                <button type="button" class="btn light" data-close-approve>Cancel</button>
-                <button type="submit" class="btn booking-approve-btn">Confirm approval</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<div class="resource-modal" id="deleteBookingModal" aria-hidden="true">
-    <div class="resource-modal-dialog reject-modal-dialog">
-        <div class="resource-modal-head">
-            <div>
-                <div class="eyebrow">Delete Booking</div>
-                <h2>Delete resource booking?</h2>
-                <p class="reject-booking-summary" id="deleteBookingSummary">—</p>
-            </div>
-            <button type="button" class="resource-modal-close" data-close-booking-delete>×</button>
-        </div>
-        <p style="margin:0;color:#6f6256;line-height:1.6">This permanently removes only this booked appointment. The resource itself will not be deleted.</p>
-        <form method="post" id="deleteBookingForm">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="delete_booking">
-            <input type="hidden" name="id" id="deleteBookingId">
-            <div class="reject-modal-actions">
-                <button type="button" class="btn light" data-close-booking-delete>Cancel</button>
-                <button type="submit" class="btn reject-confirm-btn" id="confirmDeleteBookingBtn">Delete booking</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<div class="resource-modal" id="rejectBookingModal" aria-hidden="true">
-    <div class="resource-modal-dialog reject-modal-dialog">
-        <div class="resource-modal-head">
-            <div>
-                <div class="eyebrow">Appointment Decision</div>
-                <h2>Reject appointment</h2>
-                <p class="reject-booking-summary" id="rejectBookingSummary">—</p>
-            </div>
-            <button type="button" class="resource-modal-close" data-close-reject>×</button>
-        </div>
-
-        <form method="post" id="rejectBookingForm">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="reject_booking">
-            <input type="hidden" name="id" id="rejectBookingId">
-
-            <label class="reject-reason-label" for="rejectionReason">Reason for rejection</label>
-            <textarea
-                class="reject-textarea"
-                id="rejectionReason"
-                name="rejection_reason"
-                required
-                maxlength="1000"
-                placeholder="Explain why this appointment cannot be approved, and when possible, tell the requestor what they should do next."></textarea>
-
-            <p class="reject-help">
-                This reason will be saved with the appointment so it can be shown in the appointment details/status information.
-            </p>
-
-            <div class="reject-modal-actions">
-                <button type="button" class="btn light" data-close-reject>Cancel</button>
-                <button type="submit" class="btn reject-confirm-btn">Confirm rejection</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<div class="resource-modal" id="deleteResourceModal" aria-hidden="true">
-    <div class="resource-modal-dialog" style="width:min(520px,calc(100vw - 32px))">
-        <div class="resource-modal-head">
-            <div>
-                <div class="eyebrow">Delete Resource</div>
-                <h2>Remove this resource?</h2>
-            </div>
-            <button type="button" class="resource-modal-close" data-close-delete>×</button>
-        </div>
-
-        <div style="padding:16px;border:1px solid #efc5bd;background:#fff1ee;border-radius:15px;margin-bottom:16px">
-            <strong id="deleteResourceName" style="display:block;color:#3B2A1F;margin-bottom:7px">Resource</strong>
-            <p style="margin:0;color:#6f5749;line-height:1.55">
-                This resource will be removed from the active Resources list and will no longer be available for new bookings.
-            </p>
-        </div>
-
-        <div style="padding:14px 16px;border:1px solid #E7CF82;background:#FFF9ED;border-radius:15px">
-            <strong style="color:#755719">Your existing data will be preserved.</strong>
-            <p style="margin:6px 0 0;color:#756b61;line-height:1.5;font-size:14px">
-                Existing appointments, requestor information, payment details, and proof-of-payment files will not be deleted.
-            </p>
-        </div>
-
-        <form method="post" id="deleteResourceForm">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="delete">
-            <input type="hidden" name="id" id="deleteResourceId">
-
-            <div class="modal-actions">
-                <button type="button" class="btn light" data-close-delete>Cancel</button>
-                <button type="submit" class="btn danger">Yes, Delete Resource</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<div class="booking-modal" id="bookingModal" aria-hidden="true">
-    <div class="booking-modal-dialog">
-        <div class="booking-modal-head">
-            <div>
-                <div class="eyebrow">Resource Booking</div>
-                <h2>Book Resource</h2>
-                <p class="muted" id="bookingResourceName">Select a resource</p>
-            </div>
-            <button type="button" class="resource-modal-close" data-close-booking>×</button>
-        </div>
-
-        <div class="booking-resource-info">
-            <div><small>Resource</small><br><strong id="bookingResourceDisplay">—</strong></div>
-            <div><small>Maximum Capacity</small><br><strong id="bookingCapacityDisplay">—</strong></div>
-        </div>
-
-        <div class="booking-steps">
-            <div class="booking-step active" data-step-indicator="1"><span class="step-number">1</span><span>Information</span></div>
-            <div class="booking-step" data-step-indicator="2"><span class="step-number">2</span><span>Schedule</span></div>
-            <div class="booking-step" data-step-indicator="3"><span class="step-number">3</span><span>Payment</span></div>
-        </div>
-
-        <form
-
-    method="post"
-
-    enctype="multipart/form-data"
-
-    id="bookingForm"
-
->
-
-
-<?= csrf_field() ?>
-
-
-<input
-
-    type="hidden"
-
-    name="action"
-
-    value="book"
-
->
-
-
-<input
-
-    type="hidden"
-
-    name="resource_id"
-
-    id="bookingResourceId"
-
->
-
-
-
-<!-- ========================================================
-     STEP 1
-     ======================================================== -->
-
-<section
-    class="
-        wizard-panel
-        active
-    "
-    data-step-panel="1"
->
-
-
-<h3>
-    Booking Information
-</h3>
-
-
-<div class="step-grid">
-
-
-<label
-    class="
-        field
-        full
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Type of Celebration
-
-    <span class="required-star">
-        *
+<!-- STATUS -->
+<td>
+    <span class="badge <?=e((string)$a['status'])?>">
+        <?=e($a['status'] === 'scheduled_pending' ? 'Scheduled Pending' : str_replace('_', ' ', (string)$a['status']))?>
     </span>
-
-</span>
-
-
-<input
-
-    type="text"
-
-    name="celebration_type"
-
-    id="celebrationType"
-
-    data-safe-text
-
-    required
-
-    maxlength="150"
-
-    placeholder="
-        e.g. Birthday, Anniversary, Meeting
-    "
-
->
-
-</label>
-
-
-
-<label
-    class="
-        field
-        full
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Requestor's Name
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="text"
-
-    name="requestor_name"
-
-    id="requestorName"
-
-    data-person-name
-
-    required
-
-    maxlength="150"
-
-    autocomplete="name"
-
-    value="<?=
-        e(
-            $u['full_name']
-            ?? ''
-        )
-    ?>"
-
-    placeholder="
-        Enter requestor's full name
-    "
-
->
-
-</label>
-
-
-<label class="field booking-field">
-
-<span class="booking-label-text">
-    Number of Chairs
-</span>
-
-<input
-    type="number"
-    name="chair_quantity"
-    id="chairQuantity"
-    min="0"
-    step="1"
-    value="0"
-    inputmode="numeric"
->
-
-<small>
-    ₱10 per chair. Enter 0 if no chairs are needed.
-</small>
-
-</label>
-
-
-<label class="field booking-field">
-
-<span class="booking-label-text">
-    Number of Tables
-</span>
-
-<input
-    type="number"
-    name="table_quantity"
-    id="tableQuantity"
-    min="0"
-    step="1"
-    value="0"
-    inputmode="numeric"
->
-
-<small>
-    ₱50 per table. Enter 0 if no tables are needed.
-</small>
-
-</label>
-
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Contact Number
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="tel"
-
-    name="contact_number"
-
-    id="contactNumber"
-
-    required
-
-    inputmode="numeric"
-
-    minlength="11"
-
-    maxlength="11"
-
-    pattern="[0-9]{11}"
-
-    placeholder="09123456789"
-
->
-
-</label>
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Email Address
-
-    <span class="booking-optional">
-
-        (Optional)
-
-    </span>
-
-</span>
-
-
-<input
-
-    type="email"
-
-    name="email_address"
-
-    maxlength="190"
-
-    autocomplete="email"
-
-    value="<?=
-        e(
-            $u['email']
-            ?? ''
-        )
-    ?>"
-
-    placeholder="
-        example@email.com
-    "
-
->
-
-</label>
-
-
+</td>
+
+<!-- ACTIONS -->
+<td>
+
+<?php if (in_array($a['status'], ['pending','resubmitted','scheduled_pending'], true)): ?>
+
+<div class="appointment-action-stack">
+    <form method="post" class="appointment-actions-grid">
+        <?= csrf_field() ?>
+        <input type="hidden" name="view" value="<?= e($view) ?>">
+        <input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
+
+        <button type="submit" class="action-approve btn small" name="action" value="approve">
+            Approve
+        </button>
+
+        <button type="button" class="btn light small reschedule-open"
+            data-id="<?= (int)$a['id'] ?>"
+            data-ref="<?= e((string)$a['reference_no']) ?>"
+            data-person="<?= e((string)$a['person']) ?>"
+            data-date="<?= e((string)$a['appointment_date']) ?>"
+            data-start="<?= e(substr((string)$a['start_time'], 0, 5)) ?>"
+            data-end="<?= e(substr((string)$a['end_time'], 0, 5)) ?>">
+            Reschedule
+        </button>
+
+        <button type="button" class="btn danger small reject-open"
+            data-id="<?= (int)$a['id'] ?>"
+            data-ref="<?= e((string)$a['reference_no']) ?>"
+            data-person="<?= e((string)$a['person']) ?>">
+            Reject
+        </button>
+
+        <button type="button" class="btn danger small delete-open"
+            data-id="<?= (int)$a['id'] ?>"
+            data-ref="<?= e((string)$a['reference_no']) ?>"
+            data-person="<?= e((string)$a['person']) ?>">
+            Delete
+        </button>
+    </form>
+
+    <?php if ($canExtend): ?>
+    <button type="button" class="btn light small extend-open"
+        data-id="<?= (int)$a['id'] ?>"
+        data-ref="<?= e((string)$a['reference_no']) ?>"
+        data-person="<?= e((string)$a['person']) ?>"
+        data-end="<?= e(date('g:i A', strtotime((string)$a['end_time']))) ?>"
+        data-total="<?= e((string)$psx['total']) ?>"
+        data-online="<?= e((string)$psx['onlinePaid']) ?>"
+        data-office="<?= e((string)$psx['officePaid']) ?>"
+        data-balance="<?= e((string)$psx['balance']) ?>">
+        Extend Time
+    </button>
+    <?php endif; ?>
+
+    <form method="post" class="appointment-message-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="view" value="<?= e($view) ?>">
+        <input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
+        <button type="submit" class="action-message btn light small appointment-message-btn"
+            name="action" value="open_message">
+            Message
+        </button>
+    </form>
 </div>
 
+<?php elseif ($a['status'] === 'approved'): ?>
 
+<div class="appointment-action-stack">
+    <form method="post" class="appointment-actions-grid approved-actions-grid">
+        <?= csrf_field() ?>
+        <input type="hidden" name="view" value="<?= e($view) ?>">
+        <input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
 
-<div class="wizard-actions">
+        <button type="button" class="btn light small reschedule-open"
+            data-id="<?= (int)$a['id'] ?>"
+            data-ref="<?= e((string)$a['reference_no']) ?>"
+            data-person="<?= e((string)$a['person']) ?>"
+            data-date="<?= e((string)$a['appointment_date']) ?>"
+            data-start="<?= e(substr((string)$a['start_time'], 0, 5)) ?>"
+            data-end="<?= e(substr((string)$a['end_time'], 0, 5)) ?>">
+            Reschedule
+        </button>
 
+        <button type="submit" class="action-complete btn small" name="action" value="complete">
+            Complete
+        </button>
 
-<button
+        <button type="button" class="btn danger small delete-open"
+            data-id="<?= (int)$a['id'] ?>"
+            data-ref="<?= e((string)$a['reference_no']) ?>"
+            data-person="<?= e((string)$a['person']) ?>">
+            Delete
+        </button>
+    </form>
 
-    type="button"
+    <?php if ($canExtend): ?>
+    <button type="button" class="btn light small extend-open"
+        data-id="<?= (int)$a['id'] ?>"
+        data-ref="<?= e((string)$a['reference_no']) ?>"
+        data-person="<?= e((string)$a['person']) ?>"
+        data-end="<?= e(date('g:i A', strtotime((string)$a['end_time']))) ?>"
+        data-total="<?= e((string)$psx['total']) ?>"
+        data-online="<?= e((string)$psx['onlinePaid']) ?>"
+        data-office="<?= e((string)$psx['officePaid']) ?>"
+        data-balance="<?= e((string)$psx['balance']) ?>">
+        Extend Time
+    </button>
+    <?php endif; ?>
 
-    class="btn light"
-
-    data-close-booking
-
->
-
-    Cancel
-
-</button>
-
-
-<button
-
-    type="button"
-
-    class="btn"
-
-    data-next="2"
-
->
-
-    Next: Schedule →
-
-</button>
-
-
+    <form method="post" class="appointment-message-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="view" value="<?= e($view) ?>">
+        <input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
+        <button type="submit" class="action-message btn light small appointment-message-btn"
+            name="action" value="open_message">
+            Message
+        </button>
+    </form>
 </div>
-
-
-</section>
-
-
-
-<!-- ========================================================
-     STEP 2
-     ======================================================== -->
-
-<section
-    class="wizard-panel"
-    data-step-panel="2"
->
-
-
-<h3>
-    Schedule
-</h3>
-
-
-<div class="step-grid">
-
-
-<label
-    class="
-        field
-        full
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Date to be Booked
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="date"
-
-    name="booking_date"
-
-    id="bookingDate"
-
-    required
-
-    min="<?= date('Y-m-d', strtotime('+7 days')) ?>"
-
->
-
-</label>
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Start Time
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="time"
-
-    name="start_time"
-
-    id="startTime"
-
-    required
-
->
-
-</label>
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    End Time
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="time"
-
-    name="end_time"
-
-    id="endTime"
-
-    required
-
->
-
-</label>
-
-
-
-<div
-    class="
-        booking-duration-card
-        full
-    "
->
-
-
-<div>
-
-    <span class="duration-label">
-
-        Hours Duration
-
-    </span>
-
-    <small>
-
-        Automatically calculated from
-        the selected start and end time.
-
-    </small>
-
-</div>
-
-
-<strong id="bookingDuration">
-
-    —
-
-</strong>
-
-
-</div>
-
-
-</div>
-
-
-
-<div
-
-    class="
-        booked-date-panel
-        full
-    "
-
-    id="bookedDatePanel"
-
-    hidden
-
->
-
-
-<strong>
-
-    Already booked on this date
-
-</strong>
-
-
-<div
-
-    class="booked-date-chips"
-
-    id="bookedDateChips"
-
-></div>
-
-
-<small>
-
-    You may choose another time as long
-    as it does not overlap any booked
-    time above.
-
-</small>
-
-
-</div>
-
-
-
-<div
-
-    class="
-        booking-overlap-warning
-        full
-    "
-
-    id="bookingOverlapWarning"
-
-    hidden
-
-></div>
-
-
-
-<div class="wizard-actions">
-
-
-<button
-
-    type="button"
-
-    class="btn light"
-
-    data-back="1"
-
->
-
-    ← Back
-
-</button>
-
-
-<button
-
-    type="button"
-
-    class="btn"
-
-    data-next="3"
-
->
-
-    Next: Payment →
-
-</button>
-
-
-</div>
-
-
-</section>
-
-
-
-<!-- ========================================================
-     STEP 3
-     ======================================================== -->
-
-<section
-    class="wizard-panel"
-    data-step-panel="3"
->
-
-
-<h3>
-    Payment
-</h3>
-
-
-<div class="step-grid">
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Reservation Fee
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<input
-
-    type="number"
-
-    name="booking_amount"
-
-    id="bookingAmount"
-
-    value="1000.00"
-
-    required
-
-    min="1000"
-
-    step="0.01"
-
-    readonly
-
-    aria-readonly="true"
-
->
-
-</label>
-
-
-
-<label
-    class="
-        field
-        booking-field
-    "
->
-
-<span class="booking-label-text">
-
-    Payment Option
-
-    <span class="required-star">
-        *
-    </span>
-
-</span>
-
-
-<select disabled>
-
-    <option selected>
-
-        Online Payment
-
-    </option>
-
-</select>
-
-</label>
-
-
-
-
-<div class="resource-payment-summary full" id="resourcePaymentSummary">
-
-    <div class="resource-payment-summary-head">
-        <div>
-            <small>Booking Cost</small>
-            <h4>Payment Summary</h4>
-        </div>
-        <span id="paymentSummaryResource">—</span>
-    </div>
-
-    <div class="resource-payment-summary-details">
-        <div>
-            <span>Event Duration</span>
-            <strong id="paymentSummaryDuration">—</strong>
-        </div>
-    </div>
-
-    <div class="resource-charge-list" id="resourceChargeList"></div>
-
-    <div class="resource-payment-total">
-        <span>Estimated Total Hall Cost</span>
-        <strong id="estimatedHallTotal">₱0.00</strong>
-    </div>
-
-    <div class="resource-payment-breakdown">
-        <div>
-            <span>Amount to Pay Now</span>
-            <small>Reservation Fee</small>
-            <strong>₱1,000.00</strong>
-        </div>
-
-        <div>
-            <span>Estimated Remaining Balance</span>
-            <small>To be settled as advised by the parish</small>
-            <strong id="estimatedRemainingBalance">₱0.00</strong>
-        </div>
-    </div>
-
-    <div class="resource-payment-summary-note">
-        <strong>Reminder:</strong>
-        The ₱1,000 reservation fee is the amount paid online now.
-        The estimated total may change if the event duration or the
-        number of chairs/tables changes.
-    </div>
-
-</div>
-
-
-<div class="online-payment-card">
-
-
-<h4>
-
-    Online Payment – GCash
-
-</h4>
-
-
-<p class="payment-subtext">
-
-    The required reservation fee is automatically set to
-    <strong>₱1,000.00</strong>. Pay this amount using the parish
-    GCash account below.
-
-</p>
-
-
-
-<div class="online-payment-account">
-
-
-<span>
-
-    <small>
-        Account Name
-    </small>
-
-    <br>
-
-    <strong>
-
-        <?= e(
-            $paymentSettings[
-                'gcash_account_name'
-            ]
-            ?? 'Not configured'
-        ) ?>
-
-    </strong>
-
-</span>
-
-
-<span>
-
-    <small>
-        GCash Number
-    </small>
-
-    <br>
-
-    <strong>
-
-        <?= e(
-            $paymentSettings[
-                'gcash_number'
-            ]
-            ?? 'Not configured'
-        ) ?>
-
-    </strong>
-
-</span>
-
-
-</div>
-
-
-
-<?php if (
-    !empty(
-        $paymentSettings[
-            'gcash_qr_path'
-        ]
-    )
-): ?>
-
-
-<div class="gcash-qr-wrapper">
-
-
-<img
-
-    src="../<?=
-        e(
-            $paymentSettings[
-                'gcash_qr_path'
-            ]
-        )
-    ?>"
-
-    alt="GCash QR Code"
-
-    class="gcash-qr-image"
-
->
-
-
-</div>
-
 
 <?php else: ?>
 
+<div class="appointment-action-stack">
+    <button type="button" class="action-delete btn danger small delete-open"
+        data-id="<?= (int)$a['id'] ?>"
+        data-ref="<?= e((string)$a['reference_no']) ?>"
+        data-person="<?= e((string)$a['person']) ?>">
+        Delete
+    </button>
 
-<div class="payment-not-configured">
-
-    No GCash QR code has been uploaded yet.
-
+    <form method="post" class="appointment-message-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="view" value="<?= e($view) ?>">
+        <input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
+        <button type="submit" class="action-message btn light small appointment-message-btn"
+            name="action" value="open_message">
+            Message
+        </button>
+    </form>
 </div>
-
 
 <?php endif; ?>
 
+</td>
 
-</div>
+</tr>
 
+<?php endforeach; ?>
 
+</tbody>
 
-<div
-    class="
-        payment-reminder
-        full
-    "
->
-
-<strong>
-
-    Payment reminder:
-
-</strong>
-
-Pay the first deposit through online payment
-and settle the remaining payment at the
-Parish Office. After paying, upload a clear
-screenshot or photo of the successful payment.
-
-</div>
-
-
-
-<label
-    class="
-        upload-box
-        full
-        payment-upload-box
-    "
->
-
-
-<div class="payment-upload-copy">
-
-
-<strong>
-
-    Proof of Payment
-
-    <span class="required-star">
-        *
-    </span>
-
-</strong>
-
-
-<small>
-
-    JPG, JPEG, PNG or WEBP.
-    Maximum size: 5 MB.
-
-</small>
-
-
-</div>
-
-
-<div class="payment-upload-control">
-
-
-<input
-
-    type="file"
-
-    name="payment_proof"
-
-    id="paymentProof"
-
-    accept="
-        .jpg,
-        .jpeg,
-        .png,
-        .webp,
-        image/jpeg,
-        image/png,
-        image/webp
-    "
-
-    required
-
->
-
-
-</div>
-
-
-
-<div
-    class="proof-preview"
-    id="proofPreview"
->
-
-
-<img
-
-    id="proofPreviewImage"
-
-    alt="Payment proof preview"
-
->
-
-
-</div>
-
-
-</label>
-
-
-</div>
-
-
-
-<div class="additional-time-reminder">
-
-
-<div class="additional-time-reminder-icon">
-
-    !
-
-</div>
-
-
-<div>
-
-
-<strong>
-
-    Additional Time Reminder
-
-</strong>
-
-
-<p>
-
-    If you need to extend your reserved hours,
-    additional charges may apply. Please notify
-    or coordinate with the Parish Office first
-    for the additional time and corresponding
-    payment.
-
-</p>
-
-
-</div>
-
-
-</div>
-
-
-
-<div class="wizard-actions">
-
-
-<button
-
-    type="button"
-
-    class="btn light"
-
-    data-back="2"
-
->
-
-    ← Back
-
-</button>
-
-
-<button
-
-    type="submit"
-
-    class="btn"
-
->
-
-    Submit Booking
-
-</button>
-
-
-</div>
-
+</table>
 
 </section>
 
+</main>
+
+</div>
+
+<!-- REJECT APPOINTMENT FLOATING MODAL -->
+<div class="reject-backdrop" id="rejectBackdrop" aria-hidden="true">
+
+<div class="reject-modal" role="dialog" aria-modal="true" aria-labelledby="rejectTitle">
+
+<div class="eyebrow">Appointment decision</div>
+
+<h2 id="rejectTitle">Reject appointment</h2>
+
+<p class="muted" id="rejectContext"></p>
+
+<form method="post" id="rejectForm">
+
+    <?=csrf_field()?>
+    <input type="hidden" name="view" value="<?= e($view) ?>">
+
+    <input type="hidden" name="id" id="rejectId">
+
+    <input type="hidden" name="action" value="reject">
+
+    <label class="field">
+
+        <b>Reason for rejection</b>
+
+        <textarea
+            name="admin_note"
+            id="rejectReason"
+            required
+            maxlength="1000"
+            placeholder="Explain why this appointment cannot be approved, and when possible, tell the parishioner what they should do next."
+        ></textarea>
+
+    </label>
+
+    <div class="rejection-action-box">
+        <b>What can the parishioner do?</b>
+        <label class="rejection-option"><input type="radio" name="rejection_action" value="comply" required> <span><strong>Comply / Correct Information</strong><small>Return the same appointment to the parishioner so they can correct or complete the requested information.</small></span></label>
+        <label class="rejection-option"><input type="radio" name="rejection_action" value="reschedule" required> <span><strong>Resubmit / Select Another Schedule</strong><small>Ask the parishioner to choose another available schedule and resubmit the same reference.</small></span></label>
+        <label class="rejection-option"><input type="radio" name="rejection_action" value="final" required checked> <span><strong>Final Rejection</strong><small>Close the request. The parishioner can view the reason but cannot resubmit this appointment.</small></span></label>
+    </div>
+
+    <div class="reject-help">
+        The reason and selected next action will be visible to the parishioner
+        in Appointment Details and their status timeline.
+    </div>
+
+    <div class="actions">
+
+        <button type="button" class="btn light" id="rejectCancel">Cancel</button>
+
+        <button type="submit" class="action-reject btn danger">Confirm rejection</button>
+
+    </div>
 
 </form>
-    </div>
+
 </div>
 
-</main>
 </div>
+
+<!-- DELETE APPOINTMENT CONFIRMATION MODAL -->
+<div class="delete-backdrop" id="deleteBackdrop" aria-hidden="true">
+  <div class="delete-modal" role="dialog" aria-modal="true" aria-labelledby="deleteTitle">
+    <div class="eyebrow">Appointment management</div><h2 id="deleteTitle">Delete appointment?</h2>
+    <p class="delete-context" id="deleteContext"></p>
+    <p class="delete-warning">This will permanently remove this appointment and its related booking details. This action cannot be undone.</p>
+    <form method="post" id="deleteForm"><?=csrf_field()?>
+      <input type="hidden" name="view" value="<?= e($view) ?>">
+      <input type="hidden" name="id" id="deleteId"><input type="hidden" name="action" value="delete">
+      <div class="actions"><button type="button" class="action-delete btn light" id="deleteCancel">Cancel</button><button type="submit" class="btn danger">Delete appointment</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- EXTEND RESOURCE BOOKING MODAL -->
+<div class="reject-backdrop" id="extendBackdrop" aria-hidden="true">
+  <div class="reject-modal" role="dialog" aria-modal="true" aria-labelledby="extendTitle">
+    <div class="eyebrow">Resource booking</div>
+    <h2 id="extendTitle">Add more time</h2>
+    <p class="muted" id="extendContext"></p>
+    <form method="post" id="extendForm">
+      <?= csrf_field() ?>
+      <input type="hidden" name="view" value="<?= e($view) ?>">
+      <input type="hidden" name="id" id="extendId">
+      <input type="hidden" name="action" value="extend_booking">
+      <label class="field">
+        <b>Additional time</b>
+        <select name="extra_minutes" id="extendMinutes" required
+                style="width:100%;height:46px;padding:0 14px;border:1px solid #DFC56F;border-radius:10px;background:#FFFDF8;color:#3B2A1F;font:inherit">
+          <option value="">Select additional time</option>
+          <option value="30">30 minutes</option>
+          <option value="60">1 hour</option>
+          <option value="90">1 hour 30 minutes</option>
+          <option value="120">2 hours (maximum)</option>
+        </select>
+      </label>
+      <div id="extendPayBox" data-rate="<?= (int)EXTEND_RATE_PER_HOUR ?>"
+           style="margin-top:12px;padding:14px 16px;border:1px solid #E7CF82;border-radius:12px;background:#FFF9ED;color:#3B2A1F">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+          <span><b>Additional payment</b><br><small style="color:#755719">₱<?= number_format(EXTEND_RATE_PER_HOUR) ?> per hour</small></span>
+          <strong id="extendPayAmount" style="font-size:20px">₱0.00</strong>
+        </div>
+        <table class="pay-breakdown" style="margin-top:10px">
+          <tr><td>Paid online</td><td id="extOnline">₱0.00</td></tr>
+          <tr><td>Paid at Parish Office</td><td id="extOffice">₱0.00</td></tr>
+          <tr><td>Current balance</td><td id="extBalance">₱0.00</td></tr>
+          <tr class="balance"><td>Balance after extension</td><td id="extNewBalance">₱0.00</td></tr>
+        </table>
+        <small style="display:block;margin-top:8px;color:#756B61">To be paid at the Parish Office.</small>
+      </div>
+      <div class="reject-help">
+        Extensions are limited to a maximum of 2 hours and cannot go past the closing time of <?= e(date('g:i A', strtotime('2000-01-01 ' . RESOURCE_CLOSE_TIME))) ?>. Mass schedules, parish events and other bookings are checked first. The additional hall
+        payment is saved in the booking notes, sent to the parishioner, and paid at the Parish Office. The next appointment keeps its required 2-hour preparation.
+      </div>
+      <div class="actions">
+        <button type="button" class="btn light" id="extendCancel">Cancel</button>
+        <button type="submit" class="btn">Confirm extension</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- PAYMENT SUMMARY MODAL -->
+<div class="reject-backdrop" id="paymentBackdrop" aria-hidden="true">
+  <div class="reject-modal" role="dialog" aria-modal="true" aria-labelledby="paymentTitle">
+    <div class="eyebrow">Payment</div>
+    <h2 id="paymentTitle">Payment summary</h2>
+    <p class="muted" id="paymentContext"></p>
+
+    <div id="payItemsBox" style="display:none;margin-bottom:14px">
+      <b style="display:block;margin-bottom:6px;color:#755719;font-size:12px;text-transform:uppercase;letter-spacing:.04em">Hall charges breakdown</b>
+      <table class="pay-breakdown" id="payItems"></table>
+    </div>
+
+    <table class="pay-breakdown">
+      <tr><td>Reservation fee</td><td id="payBase"></td></tr>
+      <tr><td>Remaining hall charges (estimated)</td><td id="payHall"></td></tr>
+      <tr><td>Additional time</td><td id="payExt"></td></tr>
+      <tr><td>Paid online</td><td id="payOnline"></td></tr>
+      <tr><td>Paid at Parish Office</td><td id="payOffice"></td></tr>
+      <tr class="total"><td>Total to be paid</td><td id="payTotal"></td></tr>
+      <tr><td>Total paid</td><td id="payPaid"></td></tr>
+      <tr class="balance"><td>Remaining balance</td><td id="payBalance"></td></tr>
+    </table>
+    <div style="margin:12px 0"><span class="pay-pill" id="payState"></span></div>
+
+    <form method="post" id="paymentForm">
+      <?= csrf_field() ?>
+      <input type="hidden" name="view" value="<?= e($view) ?>">
+      <input type="hidden" name="id" id="paymentId">
+      <input type="hidden" name="action" value="record_payment">
+      <div id="paymentRecordBox">
+        <label class="field">
+          <b>Amount received at Parish Office (₱)</b>
+          <input type="number" name="amount" id="paymentAmount" step="0.01" min="0.01"
+                 style="width:100%;height:46px;padding:0 14px;border:1px solid #DFC56F;border-radius:10px;background:#FFFDF8;color:#3B2A1F;font:inherit">
+        </label>
+        <div class="reject-help">The online reservation fee is deducted from the balance automatically. Use this for cash received in person, including extension charges.</div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn light" id="paymentCancel">Close</button>
+        <button type="submit" class="btn" id="paymentSubmit">Record payment</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- JAVASCRIPT -->
+
+<script src="../assets/js/script.js"></script>
 
 <script>
+/* DELETE APPOINTMENT MODAL */
 (() => {
-    const body=document.body;
-    const resourceModal=document.getElementById('resourceModal');
-    const bookingModal=document.getElementById('bookingModal');
-    const deleteResourceModal=document.getElementById('deleteResourceModal');
-    const deleteBookingModal=document.getElementById('deleteBookingModal');
-    const rejectBookingModal=document.getElementById('rejectBookingModal');
-    const approveBookingModal=document.getElementById('approveBookingModal');
-    const resourceForm=document.getElementById('resourceForm');
-    const resourceId=document.getElementById('resourceId');
-    const resourceName=document.getElementById('resourceName');
-    const resourceCapacity=document.getElementById('resourceCapacity');
-    const resourceDescription=document.getElementById('resourceDescription');
-    const resourceTitle=document.getElementById('resourceModalTitle');
-    const resourceEyebrow=document.getElementById('resourceModalEyebrow');
-    const resourceSubmit=document.getElementById('resourceSubmit');
+    const backdrop = document.getElementById('deleteBackdrop');
+    const deleteId = document.getElementById('deleteId');
+    const context = document.getElementById('deleteContext');
+    const cancel = document.getElementById('deleteCancel');
 
-    function lock(){body.classList.add('modal-open')}
-    function unlock(){
-        if(
-            !resourceModal.classList.contains('open') &&
-            !bookingModal.classList.contains('open') &&
-            !deleteResourceModal.classList.contains('open') &&
-            !deleteBookingModal.classList.contains('open') &&
-            !rejectBookingModal.classList.contains('open') &&
-            !approveBookingModal.classList.contains('open')
-        ) body.classList.remove('modal-open');
+    if (!backdrop || !deleteId || !context || !cancel) return;
+
+    function closeDeleteModal() {
+        backdrop.classList.remove('open');
+        backdrop.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = '';
+        deleteId.value = '';
     }
 
-    function openResource(btn=null){
-        resourceForm.reset(); resourceId.value='0'; resourceCapacity.value='1';
-        resourceTitle.textContent='Add resource'; resourceEyebrow.textContent='New resource'; resourceSubmit.textContent='Add resource';
-        if(btn){
-            resourceId.value=btn.dataset.id; resourceName.value=btn.dataset.name||'';
-            resourceCapacity.value=btn.dataset.capacity||1; resourceDescription.value=btn.dataset.description||'';
-            resourceTitle.textContent='Edit resource'; resourceEyebrow.textContent='Editing resource'; resourceSubmit.textContent='Save changes';
-        }
-        resourceModal.classList.add('open'); resourceModal.setAttribute('aria-hidden','false'); lock();
-    }
-    function closeResource(){resourceModal.classList.remove('open');resourceModal.setAttribute('aria-hidden','true');unlock()}
-    document.getElementById('openResourceModal').onclick=()=>openResource();
-    document.querySelectorAll('.resource-edit-btn').forEach(b=>b.onclick=()=>openResource(b));
-    document.querySelectorAll('[data-close-resource]').forEach(b=>b.onclick=closeResource);
-    resourceModal.onclick=e=>{if(e.target===resourceModal)closeResource()};
+    document.addEventListener('click', (event) => {
+        const button = event.target.closest('.delete-open');
+        if (!button) return;
 
+        event.preventDefault();
+        deleteId.value = button.dataset.id || '';
 
-    const approveBookingId=document.getElementById('approveBookingId');
-    const approveBookingSummary=document.getElementById('approveBookingSummary');
+        const ref = button.dataset.ref || 'Appointment';
+        const person = button.dataset.person || '';
+        context.textContent = person ? `${ref} • ${person}` : ref;
 
-    function openApproveBooking(btn){
-        approveBookingId.value=btn.dataset.id;
-        approveBookingSummary.textContent=(btn.dataset.reference || '') + ' • ' + (btn.dataset.requestor || 'Requestor') + ' • ' + (btn.dataset.resource || 'Resource');
-        approveBookingModal.classList.add('open');
-        approveBookingModal.setAttribute('aria-hidden','false');
-        lock();
-    }
-
-    function closeApproveBooking(){
-        approveBookingModal.classList.remove('open');
-        approveBookingModal.setAttribute('aria-hidden','true');
-        unlock();
-    }
-
-    document.querySelectorAll('.resource-approve-btn').forEach(btn=>{
-        btn.addEventListener('click',()=>openApproveBooking(btn));
+        backdrop.classList.add('open');
+        backdrop.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
     });
 
-    document.querySelectorAll('[data-close-approve]').forEach(btn=>{
-        btn.addEventListener('click',closeApproveBooking);
+    cancel.addEventListener('click', closeDeleteModal);
+
+    backdrop.addEventListener('click', (event) => {
+        if (event.target === backdrop) closeDeleteModal();
     });
 
-    approveBookingModal.addEventListener('click',e=>{
-        if(e.target===approveBookingModal) closeApproveBooking();
-    });
-
-
-    const rejectBookingId=document.getElementById('rejectBookingId');
-    const rejectBookingSummary=document.getElementById('rejectBookingSummary');
-    const rejectionReason=document.getElementById('rejectionReason');
-
-    function openRejectBooking(btn){
-        rejectBookingId.value=btn.dataset.id;
-        rejectBookingSummary.textContent=(btn.dataset.reference || '') + ' • ' + (btn.dataset.requestor || 'Requestor');
-        rejectionReason.value='';
-        rejectBookingModal.classList.add('open');
-        rejectBookingModal.setAttribute('aria-hidden','false');
-        lock();
-        setTimeout(()=>rejectionReason.focus(),80);
-    }
-
-    function closeRejectBooking(){
-        rejectBookingModal.classList.remove('open');
-        rejectBookingModal.setAttribute('aria-hidden','true');
-        rejectionReason.value='';
-        unlock();
-    }
-
-    document.querySelectorAll('.resource-reject-btn').forEach(btn=>{
-        btn.addEventListener('click',()=>openRejectBooking(btn));
-    });
-
-    document.querySelectorAll('[data-close-reject]').forEach(btn=>{
-        btn.addEventListener('click',closeRejectBooking);
-    });
-
-    rejectBookingModal.addEventListener('click',e=>{
-        if(e.target===rejectBookingModal) closeRejectBooking();
-    });
-
-    const deleteBookingId=document.getElementById('deleteBookingId');
-    const deleteBookingSummary=document.getElementById('deleteBookingSummary');
-    const deleteBookingForm=document.getElementById('deleteBookingForm');
-    const confirmDeleteBookingBtn=document.getElementById('confirmDeleteBookingBtn');
-
-    function openDeleteBooking(btn){
-        deleteBookingId.value=btn.dataset.id;
-        deleteBookingSummary.textContent=(btn.dataset.reference || '') + ' • ' + (btn.dataset.requestor || 'Requestor');
-        deleteBookingModal.classList.add('open');
-        deleteBookingModal.setAttribute('aria-hidden','false');
-        lock();
-    }
-    function closeDeleteBooking(){
-        deleteBookingModal.classList.remove('open');
-        deleteBookingModal.setAttribute('aria-hidden','true');
-        unlock();
-    }
-    document.querySelectorAll('.resource-booking-delete-btn').forEach(btn=>btn.addEventListener('click',()=>openDeleteBooking(btn)));
-    document.querySelectorAll('[data-close-booking-delete]').forEach(btn=>btn.addEventListener('click',closeDeleteBooking));
-    deleteBookingModal.addEventListener('click',e=>{if(e.target===deleteBookingModal)closeDeleteBooking()});
-    deleteBookingForm.addEventListener('submit',()=>{
-        confirmDeleteBookingBtn.disabled=true;
-        confirmDeleteBookingBtn.textContent='Deleting...';
-    });
-
-    const deleteResourceId=document.getElementById('deleteResourceId');
-    const deleteResourceName=document.getElementById('deleteResourceName');
-
-    function openDeleteResource(btn){
-        deleteResourceId.value=btn.dataset.id;
-        deleteResourceName.textContent=btn.dataset.name || 'Resource';
-        deleteResourceModal.classList.add('open');
-        deleteResourceModal.setAttribute('aria-hidden','false');
-        lock();
-    }
-
-    function closeDeleteResource(){
-        deleteResourceModal.classList.remove('open');
-        deleteResourceModal.setAttribute('aria-hidden','true');
-        unlock();
-    }
-
-    document.querySelectorAll('.resource-delete-btn').forEach(btn=>{
-        btn.addEventListener('click',()=>openDeleteResource(btn));
-    });
-
-    document.querySelectorAll('[data-close-delete]').forEach(btn=>{
-        btn.addEventListener('click',closeDeleteResource);
-    });
-
-    deleteResourceModal.addEventListener('click',e=>{
-        if(e.target===deleteResourceModal) closeDeleteResource();
-    });
-
-
-    const bookingForm=document.getElementById('bookingForm');
-    const resourceBookingId=document.getElementById('bookingResourceId');
-    const resourceBookingName=document.getElementById('bookingResourceName');
-    const resourceBookingDisplay=document.getElementById('bookingResourceDisplay');
-    const resourceBookingCapacity=document.getElementById('bookingCapacityDisplay');
-    const bookingDate=document.getElementById('bookingDate');
-    const contactNumber=document.getElementById('contactNumber');
-    if(contactNumber){
-        contactNumber.addEventListener('input',function(){
-            this.value=this.value.replace(/\D/g,'').slice(0,11);
-            this.setCustomValidity('');
-        });
-        contactNumber.addEventListener('invalid',function(){
-            if(this.validity.valueMissing){
-                this.setCustomValidity('Contact number is required.');
-            }else if(!/^\d{11}$/.test(this.value)){
-                this.setCustomValidity('Contact number must contain exactly 11 digits.');
-            }
-        });
-    }
-    const contactNumberInput=bookingForm.querySelector('input[name="contact_number"]');
-    if(contactNumberInput){
-        contactNumberInput.addEventListener('input',()=>{
-            contactNumberInput.value=contactNumberInput.value.replace(/\D/g,'').slice(0,11);
-        });
-    }
-
-    function setStep(step){
-        document.querySelectorAll('[data-step-panel]').forEach(p=>p.classList.toggle('active',Number(p.dataset.stepPanel)===step));
-        document.querySelectorAll('[data-step-indicator]').forEach(i=>{
-            const n=Number(i.dataset.stepIndicator);
-            i.classList.toggle('active',n===step); i.classList.toggle('done',n<step);
-        });
-    }
-    function validatePanel(step){
-        const panel=document.querySelector(`[data-step-panel="${step}"]`);
-
-        /*
-         * Clear our custom time error BEFORE running the browser's normal
-         * validity check. Otherwise an old "end time" error can remain stuck
-         * even after the user corrects the time.
-         */
-        const startInput=document.getElementById('startTime');
-        const endInput=document.getElementById('endTime');
-        if(endInput) endInput.setCustomValidity('');
-
-        const fields=panel.querySelectorAll('input,select,textarea');
-        for(const f of fields){
-            if(!f.checkValidity()){
-                f.reportValidity();
-                return false;
-            }
-        }
-
-        if(step===2){
-            if(startInput.value && endInput.value){
-                const startMinutes=timeToMinutes(startInput.value);
-                const endMinutes=timeToMinutes(endInput.value);
-
-                if(endMinutes<=startMinutes){
-                    endInput.setCustomValidity('End time must be later than start time.');
-                    endInput.reportValidity();
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    function timeToMinutes(value){
-        const parts=String(value).split(':');
-        if(parts.length<2) return -1;
-        const hours=Number(parts[0]);
-        const minutes=Number(parts[1]);
-        if(!Number.isFinite(hours)||!Number.isFinite(minutes)) return -1;
-        return (hours*60)+minutes;
-    }
-
-    function clearTimeValidity(){
-        const endInput=document.getElementById('endTime');
-        if(endInput) endInput.setCustomValidity('');
-    }
-
-    document.getElementById('startTime').addEventListener('input',clearTimeValidity);
-    document.getElementById('startTime').addEventListener('change',clearTimeValidity);
-    document.getElementById('endTime').addEventListener('input',clearTimeValidity);
-    document.getElementById('endTime').addEventListener('change',clearTimeValidity);
-    document.querySelectorAll('[data-next]').forEach(b=>b.onclick=()=>{const current=Number(b.closest('[data-step-panel]').dataset.stepPanel);if(current===2 && typeof checkSelectedTimeOverlap==='function' && checkSelectedTimeOverlap()){bookingOverlapWarning.scrollIntoView({behavior:'smooth',block:'nearest'});return;}if(validatePanel(current))setStep(Number(b.dataset.next))});
-    document.querySelectorAll('[data-back]').forEach(b=>b.onclick=()=>setStep(Number(b.dataset.back)));
-
-    function openBooking(btn){
-        bookingForm.reset(); setStep(1);
-        resourceBookingId.value=btn.dataset.id;
-        resourceBookingName.textContent='Booking: '+btn.dataset.name;
-        resourceBookingDisplay.textContent=btn.dataset.name;
-        resourceBookingCapacity.textContent=btn.dataset.capacity+' people';
-        bookingDate.min='<?=date('Y-m-d', strtotime('+7 days'))?>';
-        if(typeof selectedDateBookings!=='undefined') selectedDateBookings=[];
-        const bookedPanel=document.getElementById('bookedDatePanel'); if(bookedPanel) bookedPanel.hidden=true;
-        const bookedChips=document.getElementById('bookedDateChips'); if(bookedChips) bookedChips.innerHTML='';
-        const overlapWarning=document.getElementById('bookingOverlapWarning'); if(overlapWarning){overlapWarning.hidden=true;overlapWarning.textContent='';}
-        const duration=document.getElementById('bookingDuration'); if(duration) duration.textContent='—';
-        document.getElementById('proofPreview').style.display='none';
-        bookingModal.classList.add('open');bookingModal.setAttribute('aria-hidden','false');lock();
-        setTimeout(()=>document.getElementById('celebrationType').focus(),60);
-    }
-    function closeBooking(){bookingModal.classList.remove('open');bookingModal.setAttribute('aria-hidden','true');unlock()}
-    document.querySelectorAll('.resource-book-btn').forEach(b=>{if(!b.disabled)b.onclick=()=>openBooking(b)});
-    document.querySelectorAll('[data-close-booking]').forEach(b=>b.onclick=closeBooking);
-    bookingModal.onclick=e=>{if(e.target===bookingModal)closeBooking()};
-
-    document.getElementById('paymentProof').addEventListener('change',function(){
-        const file=this.files && this.files[0], wrap=document.getElementById('proofPreview'), img=document.getElementById('proofPreviewImage');
-        if(!file){wrap.style.display='none';img.removeAttribute('src');return}
-        if(file.size>5*1024*1024){this.value='';alert('Proof of payment must not exceed 5 MB.');wrap.style.display='none';return}
-        if(!['image/jpeg','image/png','image/webp'].includes(file.type)){this.value='';alert('Please upload JPG, JPEG, PNG, or WEBP only.');wrap.style.display='none';return}
-        const reader=new FileReader();reader.onload=e=>{img.src=e.target.result;wrap.style.display='block'};reader.readAsDataURL(file);
-    });
-
-    bookingForm.addEventListener('submit',e=>{if((typeof checkSelectedTimeOverlap==='function' && checkSelectedTimeOverlap()) || !validatePanel(3))e.preventDefault()});
-    document.addEventListener('keydown',e=>{
-        if(e.key==='Escape'){
-            if(approveBookingModal.classList.contains('open')) closeApproveBooking();
-            else if(rejectBookingModal.classList.contains('open')) closeRejectBooking();
-            else if(deleteBookingModal.classList.contains('open')) closeDeleteBooking();
-            else if(deleteResourceModal.classList.contains('open')) closeDeleteResource();
-            else if(bookingModal.classList.contains('open')) closeBooking();
-            else if(resourceModal.classList.contains('open')) closeResource();
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && backdrop.classList.contains('open')) {
+            closeDeleteModal();
         }
     });
 })();
 </script>
-<script src="../assets/js/script.js"></script>
-<script>
-    // Automatically show the total duration between Start Time and End Time.
-    const durationOutput = document.getElementById('bookingDuration');
 
-    function updateBookingDuration(){
-        const startValue = document.getElementById('startTime').value;
-        const endValue = document.getElementById('endTime').value;
-
-        if(!startValue || !endValue){
-            durationOutput.textContent = '—';
-            return;
-        }
-
-        const [startHour,startMinute] = startValue.split(':').map(Number);
-        const [endHour,endMinute] = endValue.split(':').map(Number);
-        const startMinutes = startHour * 60 + startMinute;
-        const endMinutes = endHour * 60 + endMinute;
-        const totalMinutes = endMinutes - startMinutes;
-
-        if(totalMinutes <= 0){
-            durationOutput.textContent = '—';
-            return;
-        }
-
-        const hours = Math.floor(totalMinutes / 60);
-        const minutes = totalMinutes % 60;
-        let label = '';
-
-        if(hours > 0){
-            label += hours + (hours === 1 ? ' hour' : ' hours');
-        }
-        if(minutes > 0){
-            label += (label ? ' ' : '') + minutes + (minutes === 1 ? ' minute' : ' minutes');
-        }
-
-        durationOutput.textContent = label;
-    }
-
-    document.getElementById('startTime').addEventListener('input', updateBookingDuration);
-    document.getElementById('startTime').addEventListener('change', updateBookingDuration);
-    document.getElementById('endTime').addEventListener('input', updateBookingDuration);
-    document.getElementById('endTime').addEventListener('change', updateBookingDuration);
-
-
-    // Show existing active bookings below Hours Duration and warn on overlap.
-    const bookedDatePanel = document.getElementById('bookedDatePanel');
-    const bookedDateChips = document.getElementById('bookedDateChips');
-    const bookingOverlapWarning = document.getElementById('bookingOverlapWarning');
-    let selectedDateBookings = [];
-
-    function minutesFromTime(value){
-        if(!value) return null;
-        const parts = value.split(':').map(Number);
-        return parts[0] * 60 + parts[1];
-    }
-
-    function checkSelectedTimeOverlap(){
-        bookingOverlapWarning.hidden = true;
-        bookingOverlapWarning.textContent = '';
-
-        const startValue = document.getElementById('startTime').value;
-        const endValue = document.getElementById('endTime').value;
-        if(!startValue || !endValue || !selectedDateBookings.length) return false;
-
-        const selectedStart = minutesFromTime(startValue) - 120;
-        const selectedEnd = minutesFromTime(endValue);
-
-        for(const booking of selectedDateBookings){
-            const busyStart = minutesFromTime(booking.start);
-            const busyEnd = minutesFromTime(booking.end);
-
-            if(selectedStart < busyEnd && selectedEnd > busyStart){
-                const blockedLabel = booking.label || booking.status || 'blocked schedule';
-                bookingOverlapWarning.textContent =
-                    `This event or its 2-hour preparation period overlaps ${blockedLabel} (${booking.start_label} – ${booking.end_label}). Please choose a different time.`;
-                bookingOverlapWarning.hidden = false;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    async function loadBookedTimesForDate(){
-        const date = document.getElementById('bookingDate').value;
-        const resourceId = document.getElementById('bookingResourceId').value;
-
-        selectedDateBookings = [];
-        bookedDateChips.innerHTML = '';
-        bookedDatePanel.hidden = true;
-        bookingOverlapWarning.hidden = true;
-
-        if(!date || !resourceId) return;
-
-        try{
-            const query = new URLSearchParams({
-                ajax: 'booked_resource_times',
-                resource_id: resourceId,
-                date: date
-            });
-
-            const response = await fetch('resources.php?' + query.toString(), {
-                headers: {'X-Requested-With':'XMLHttpRequest'},
-                cache: 'no-store'
-            });
-            const data = await response.json();
-
-            if(!data.ok) return;
-            selectedDateBookings = Array.isArray(data.bookings) ? data.bookings : [];
-
-            if(selectedDateBookings.length){
-                bookedDatePanel.hidden = false;
-
-                selectedDateBookings.forEach(booking => {
-                    const chip = document.createElement('span');
-                    chip.className = 'booked-time-chip ' + String(booking.status || '').toLowerCase();
-                    chip.textContent = `${booking.start_label} – ${booking.end_label} · ${booking.label || booking.status}`;
-                    bookedDateChips.appendChild(chip);
-                });
-            }
-
-            checkSelectedTimeOverlap();
-        }catch(error){
-            console.error('Unable to load booked resource times:', error);
-        }
-    }
-
-    document.getElementById('bookingDate').addEventListener('change', loadBookedTimesForDate);
-    document.getElementById('startTime').addEventListener('input', checkSelectedTimeOverlap);
-    document.getElementById('startTime').addEventListener('change', checkSelectedTimeOverlap);
-    document.getElementById('endTime').addEventListener('input', checkSelectedTimeOverlap);
-    document.getElementById('endTime').addEventListener('change', checkSelectedTimeOverlap);
-
-</script>
-
-
-
+<script src="../assets/js/live-updates.js"></script>
 
 <script>
-document.addEventListener('DOMContentLoaded', function () {
-    const bookingForm = document.getElementById('bookingForm');
-    if (!bookingForm) return;
+/* =========================================================
+   REJECTION MODAL
+========================================================= */
 
-    function fieldHasValidValue(field) {
-        if (!field || field.disabled || field.type === 'hidden' || field.type === 'file') {
-            return false;
-        }
+const rejectBackdrop = document.getElementById('rejectBackdrop');
+const rejectId = document.getElementById('rejectId');
+const rejectReason = document.getElementById('rejectReason');
+const rejectContext = document.getElementById('rejectContext');
+const rejectCancel = document.getElementById('rejectCancel');
 
-        const value = String(field.value || '').trim();
-        if (value === '') return false;
+/* OPEN MODAL */
+document.querySelectorAll('.reject-open').forEach(button => {
 
-        if (field.name === 'contact_number') {
-            return /^\d{11}$/.test(value);
-        }
+    button.addEventListener('click', () => {
 
-        if (field.type === 'email' || field.name === 'email_address') {
-            if (value === '') return false;
-            return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-        }
+        rejectId.value = button.dataset.id;
 
-        if (field.type === 'number') {
-            if (field.required && value === '') return false;
-            return field.checkValidity();
-        }
+        rejectContext.textContent = button.dataset.ref + ' • ' + button.dataset.person;
 
-        return field.checkValidity();
-    }
+        rejectReason.value = '';
+        const finalChoice = document.querySelector('#rejectForm input[name="rejection_action"][value="final"]');
+        if (finalChoice) finalChoice.checked = true;
 
-    function refreshAutoHighlights() {
-        bookingForm.querySelectorAll(
-            '.booking-field input:not([type="hidden"]):not([type="file"]), .booking-field select'
-        ).forEach(function (field) {
-            field.classList.toggle('auto-valid', fieldHasValidValue(field));
-        });
-    }
+        rejectBackdrop.classList.add('open');
+        rejectBackdrop.setAttribute('aria-hidden', 'false');
 
-    function currentPanel() {
-        return bookingForm.querySelector('.wizard-panel.active');
-    }
+        /* Prevent page behind modal from scrolling. */
+        document.body.style.overflow = 'hidden';
 
-    function currentStepIsValid() {
-        const panel = currentPanel();
-        if (!panel) return false;
-
-        const requiredFields = Array.from(
-            panel.querySelectorAll('input[required], select[required], textarea[required]')
-        );
-
-        return requiredFields.every(function (field) {
-            if (field.type === 'file') {
-                return field.files && field.files.length > 0;
-            }
-            return field.checkValidity() && String(field.value || '').trim() !== '';
-        });
-    }
-
-    function refreshNextButton() {
-        const panel = currentPanel();
-        if (!panel) return;
-
-        const nextButton = panel.querySelector('[data-next]');
-        if (!nextButton) return;
-
-        nextButton.disabled = !currentStepIsValid();
-    }
-
-    function refreshBookingValidationUI() {
-        refreshAutoHighlights();
-        refreshNextButton();
-    }
-
-    bookingForm.addEventListener('input', refreshBookingValidationUI);
-    bookingForm.addEventListener('change', refreshBookingValidationUI);
-
-    document.querySelectorAll('.resource-book-btn').forEach(function (button) {
-        button.addEventListener('click', function () {
-            setTimeout(refreshBookingValidationUI, 0);
-        });
+        setTimeout(() => { rejectReason.focus(); }, 100);
     });
 
-    bookingForm.querySelectorAll('[data-next], [data-prev]').forEach(function (button) {
-        button.addEventListener('click', function () {
-            setTimeout(refreshBookingValidationUI, 0);
-        });
-    });
+});
 
-    /* MutationObserver catches the wizard changing from Information -> Schedule -> Payment. */
-    const observer = new MutationObserver(refreshBookingValidationUI);
-    bookingForm.querySelectorAll('.wizard-panel').forEach(function (panel) {
-        observer.observe(panel, { attributes: true, attributeFilter: ['class'] });
-    });
+/* CLOSE MODAL */
+function closeRejectModal() {
+    rejectBackdrop.classList.remove('open');
+    rejectBackdrop.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+}
 
-    refreshBookingValidationUI();
+rejectCancel.addEventListener('click', closeRejectModal);
+
+/* CLICK OUTSIDE MODAL */
+rejectBackdrop.addEventListener('click', event => {
+    if (event.target === rejectBackdrop) {
+        closeRejectModal();
+    }
+});
+
+/* ESCAPE KEY */
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && rejectBackdrop.classList.contains('open')) {
+        closeRejectModal();
+    }
 });
 </script>
 
-
+<!-- ADMIN RESCHEDULE MODAL -->
+<div class="reject-backdrop" id="rescheduleBackdrop" aria-hidden="true">
+  <div class="reject-modal" role="dialog" aria-modal="true" aria-labelledby="rescheduleTitle">
+    <div class="eyebrow">Schedule management</div>
+    <h2 id="rescheduleTitle">Reschedule appointment</h2>
+    <p class="muted" id="rescheduleContext"></p>
+    <form method="post" id="rescheduleForm">
+      <?=csrf_field()?>
+      <input type="hidden" name="view" value="<?= e($view) ?>">
+      <input type="hidden" name="id" id="rescheduleId">
+      <input type="hidden" name="action" value="admin_reschedule">
+      <div class="notice"><b>Current schedule</b><br><span id="rescheduleCurrent"></span></div>
+      <label class="field"><b>Reason for rescheduling *</b><textarea name="reschedule_reason" required maxlength="1000" placeholder="Explain why the parish office needs to change this schedule."></textarea></label>
+      <div class="form-grid" style="margin-top:14px">
+        <label class="field full"><b>New date *</b><input type="date" name="appointment_date" id="rescheduleDate" required></label>
+        <label class="field"><b>New start time *</b><input type="time" name="start_time" id="rescheduleStart" required></label>
+        <label class="field"><b>New end time *</b><input type="time" name="end_time" id="rescheduleEnd" required></label>
+      </div>
+      <div class="reject-help">The new schedule is checked for conflicts. The parishioner will be asked to accept it or request another schedule.</div>
+      <div class="actions" style="margin-top:16px"><button type="button" class="action-reschedule btn light" id="rescheduleCancel">Cancel</button><button type="submit" class="btn">Confirm reschedule</button></div>
+    </form>
+  </div>
+</div>
 <script>
-document.addEventListener('DOMContentLoaded', function () {
-    ['chairQuantity', 'tableQuantity'].forEach(function (id) {
-        const input = document.getElementById(id);
-        if (!input) return;
-
-        input.addEventListener('focus', function () {
-            if (this.value === '0') {
-                this.value = '';
-            }
-        });
-
-        input.addEventListener('blur', function () {
-            if (this.value.trim() === '') {
-                this.value = '0';
-                this.dispatchEvent(new Event('input', { bubbles: true }));
-                this.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-        });
-    });
-});
+(function(){
+ const modal=document.getElementById('rescheduleBackdrop'); if(!modal)return;
+ const id=document.getElementById('rescheduleId'), ctx=document.getElementById('rescheduleContext'), cur=document.getElementById('rescheduleCurrent');
+ const date=document.getElementById('rescheduleDate'), start=document.getElementById('rescheduleStart'), end=document.getElementById('rescheduleEnd');
+ function close(){modal.classList.remove('open');modal.setAttribute('aria-hidden','true');document.body.classList.remove('modal-open');}
+ document.querySelectorAll('.reschedule-open').forEach(b=>b.addEventListener('click',()=>{id.value=b.dataset.id;ctx.textContent=b.dataset.ref+' — '+b.dataset.person;cur.textContent=b.dataset.date+' · '+b.dataset.start+'–'+b.dataset.end;date.value=b.dataset.date;start.value=b.dataset.start;end.value=b.dataset.end;modal.classList.add('open');modal.setAttribute('aria-hidden','false');document.body.classList.add('modal-open');}));
+ document.getElementById('rescheduleCancel').addEventListener('click',close); modal.addEventListener('click',e=>{if(e.target===modal)close();});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&modal.classList.contains('open'))close();});
+})();
 </script>
 
-
 <script>
-document.addEventListener('DOMContentLoaded', function () {
-    const bookingForm = document.getElementById('bookingForm');
-    if (!bookingForm) return;
+/* EXTEND RESOURCE BOOKING MODAL */
+(function () {
+  const modal = document.getElementById('extendBackdrop');
+  if (!modal) return;
+  const $ = id => document.getElementById(id);
+  const idField = $('extendId'), ctx = $('extendContext'), minutes = $('extendMinutes');
+  const payBox = $('extendPayBox'), payAmount = $('extendPayAmount');
+  const peso = n => '₱' + Number(n || 0).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  let currentBalance = 0;
 
-    function schedulePanel() {
-        return bookingForm.querySelector('.wizard-panel[data-panel="2"]')
-            || bookingForm.querySelectorAll('.wizard-panel')[1]
-            || null;
-    }
+  function closeModal() {
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+  }
 
-    function visibleConflictWarning(panel) {
-        if (!panel) return false;
+  function updatePay() {
+    const rate = Number(payBox.dataset.rate || 0);
+    const extra = (rate / 60) * Number(minutes.value || 0);
+    payAmount.textContent = peso(extra);
+    $('extNewBalance').textContent = peso(currentBalance + extra);
+  }
 
-        const warning = panel.querySelector('.booking-overlap-warning');
-        if (!warning) return false;
+  document.addEventListener('click', function (e) {
+    const btn = e.target.closest('.extend-open');
+    if (!btn) return;
+    idField.value = btn.dataset.id || '';
+    ctx.textContent = (btn.dataset.ref || '') + ' • ' + (btn.dataset.person || '') +
+                      ' • Current end: ' + (btn.dataset.end || '—');
+    currentBalance = Number(btn.dataset.balance || 0);
+    $('extOnline').textContent = peso(btn.dataset.online);
+    $('extOffice').textContent = peso(btn.dataset.office);
+    $('extBalance').textContent = peso(currentBalance);
+    minutes.value = '';
+    updatePay();
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+  });
 
-        const style = window.getComputedStyle(warning);
-        const visible =
-            style.display !== 'none' &&
-            style.visibility !== 'hidden' &&
-            warning.offsetParent !== null;
-
-        return visible && warning.textContent.trim() !== '';
-    }
-
-    function scheduleFieldsValid(panel) {
-        if (!panel) return false;
-
-        const date = panel.querySelector('[name="booking_date"]');
-        const start = panel.querySelector('[name="start_time"]');
-        const end = panel.querySelector('[name="end_time"]');
-
-        if (!date || !start || !end) return false;
-        if (!date.value || !start.value || !end.value) return false;
-        if (!date.checkValidity() || !start.checkValidity() || !end.checkValidity()) return false;
-
-        const startMinutes = start.value.split(':').reduce((a, v, i) => i === 0 ? Number(v) * 60 : a + Number(v), 0);
-        const endMinutes = end.value.split(':').reduce((a, v, i) => i === 0 ? Number(v) * 60 : a + Number(v), 0);
-
-        return endMinutes > startMinutes;
-    }
-
-    function refreshScheduleNext() {
-        const panel = schedulePanel();
-        if (!panel) return;
-
-        const next = panel.querySelector('[data-next]');
-        if (!next) return;
-
-        const valid =
-            scheduleFieldsValid(panel) &&
-            !visibleConflictWarning(panel);
-
-        next.disabled = !valid;
-        next.setAttribute('aria-disabled', valid ? 'false' : 'true');
-    }
-
-    ['input', 'change'].forEach(function (eventName) {
-        bookingForm.addEventListener(eventName, function () {
-            setTimeout(refreshScheduleNext, 0);
-        });
-    });
-
-    const panel = schedulePanel();
-    if (panel) {
-        const observer = new MutationObserver(function () {
-            refreshScheduleNext();
-        });
-
-        observer.observe(panel, {
-            subtree: true,
-            childList: true,
-            characterData: true,
-            attributes: true,
-            attributeFilter: ['class', 'style', 'hidden']
-        });
-    }
-
-    /* Run after the existing availability/conflict script has updated the UI. */
-    setTimeout(refreshScheduleNext, 0);
-    setTimeout(refreshScheduleNext, 100);
-});
+  minutes.addEventListener('change', updatePay);
+  $('extendCancel').addEventListener('click', closeModal);
+  modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && modal.classList.contains('open')) closeModal();
+  });
+})();
 </script>
 
-
 <script>
-document.addEventListener('DOMContentLoaded', function () {
-    const bookingForm = document.getElementById('bookingForm');
-    if (!bookingForm) return;
+/* PAYMENT SUMMARY MODAL */
+(function () {
+  const modal = document.getElementById('paymentBackdrop');
+  if (!modal) return;
+  const peso = n => '₱' + Number(n || 0).toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const $ = id => document.getElementById(id);
 
-    const resourceDisplay = document.getElementById('bookingResourceDisplay');
-    const chairInput = document.getElementById('chairQuantity');
-    const tableInput = document.getElementById('tableQuantity');
-    const startInput = document.getElementById('startTime');
-    const endInput = document.getElementById('endTime');
+  function closeModal() {
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+  }
 
-    const summaryResource = document.getElementById('paymentSummaryResource');
-    const summaryDuration = document.getElementById('paymentSummaryDuration');
-    const chargeList = document.getElementById('resourceChargeList');
-    const totalOutput = document.getElementById('estimatedHallTotal');
-    const balanceOutput = document.getElementById('estimatedRemainingBalance');
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.payment-open');
+    if (!b) return;
+    const d = b.dataset;
+    $('paymentId').value = d.id;
+    $('paymentContext').textContent = d.ref + ' • ' + d.person + ' • ' + (d.method === 'online' ? 'Online' : 'Cash');
+    $('payBase').textContent = peso(d.base);
+    $('payHall').textContent = peso(d.hall);
+    $('payExt').textContent = peso(d.ext);
+    $('payOnline').textContent = peso(d.online);
+    $('payOffice').textContent = peso(d.office);
+    $('payTotal').textContent = peso(d.total);
+    $('payPaid').textContent = peso(d.paid);
+    $('payBalance').textContent = peso(d.balance);
 
-    function peso(value) {
-        return '₱' + Number(value || 0).toLocaleString('en-PH', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        });
+    /* Itemized hall charges (only for bookings that saved a breakdown) */
+    const itemsBox = $('payItemsBox'), itemsTbl = $('payItems');
+    itemsTbl.innerHTML = '';
+    let items = [];
+    try { items = JSON.parse(d.breakdown || '[]'); } catch (err) { items = []; }
+    if (Array.isArray(items) && items.length) {
+      const addRow = (label, value, cls) => {
+        const tr = itemsTbl.insertRow();
+        if (cls) tr.className = cls;
+        tr.insertCell().textContent = label;
+        tr.insertCell().textContent = value;
+      };
+      items.forEach(i => addRow(i.label, peso(i.amount)));
+      const sum = items.reduce((s, i) => s + Number(i.amount || 0), 0);
+      addRow('Estimated hall total', peso(sum), 'total');
+      addRow('Less: reservation fee', '− ' + peso(d.base));
+      itemsBox.style.display = '';
+    } else {
+      itemsBox.style.display = 'none';
     }
 
-    function getDurationHours() {
-        if (!startInput || !endInput || !startInput.value || !endInput.value) return 0;
+    const labels = {paid: 'Fully paid', partial: 'Partially paid', unpaid: 'Unpaid'};
+    const st = $('payState');
+    st.className = 'pay-pill pay-' + d.state;
+    st.textContent = labels[d.state] || '';
 
-        const [sh, sm] = startInput.value.split(':').map(Number);
-        const [eh, em] = endInput.value.split(':').map(Number);
-        const minutes = (eh * 60 + em) - (sh * 60 + sm);
+    const owing = Number(d.balance) > 0.004;
+    $('paymentRecordBox').style.display = owing ? '' : 'none';
+    $('paymentSubmit').style.display = owing ? '' : 'none';
+    $('paymentAmount').required = owing;
+    $('paymentAmount').max = d.balance;
+    $('paymentAmount').value = owing ? Number(d.balance).toFixed(2) : '';
 
-        return minutes > 0 ? minutes / 60 : 0;
-    }
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+  });
 
-    function durationLabel(hours) {
-        if (!hours) return '—';
-
-        const totalMinutes = Math.round(hours * 60);
-        const h = Math.floor(totalMinutes / 60);
-        const m = totalMinutes % 60;
-        let parts = [];
-
-        if (h) parts.push(h + (h === 1 ? ' hour' : ' hours'));
-        if (m) parts.push(m + (m === 1 ? ' minute' : ' minutes'));
-
-        return parts.join(' ');
-    }
-
-    function addCharge(items, label, amount) {
-        items.push({ label: label, amount: Number(amount || 0) });
-    }
-
-    function updatePaymentSummary() {
-        if (!chargeList || !totalOutput || !balanceOutput) return;
-
-        const resourceName = resourceDisplay ? resourceDisplay.textContent.trim() : '';
-        const lowerName = resourceName.toLowerCase();
-        const duration = getDurationHours();
-        const chairs = Math.max(0, parseInt(chairInput?.value || '0', 10) || 0);
-        const tables = Math.max(0, parseInt(tableInput?.value || '0', 10) || 0);
-
-        if (summaryResource) summaryResource.textContent = resourceName || '—';
-        if (summaryDuration) summaryDuration.textContent = durationLabel(duration);
-
-        let items = [];
-
-        if (lowerName.includes('4th') || lowerName.includes('4f') || lowerName.includes('open hall')) {
-            addCharge(items, 'Preparation (2 hours)', 300);
-            addCharge(items, 'Hall use' + (duration ? ' (' + durationLabel(duration) + ')' : ''), duration * 1500);
-            addCharge(items, 'Sound system', 1500);
-            addCharge(items, 'Chairs (' + chairs + ')', chairs * 10);
-            addCharge(items, 'Tables (' + tables + ')', tables * 50);
-            addCharge(items, 'Cleaning', 1000);
-        } else if (lowerName.includes('2nd') || lowerName.includes('2f') || lowerName.includes('social hall')) {
-            addCharge(items, 'Preparation (2 hours, no aircon)', 500);
-
-            let hallUse = 0;
-            if (duration > 0) {
-                hallUse = 5000;
-                if (duration > 3) {
-                    hallUse += Math.ceil(duration - 3) * 1000;
-                }
-            }
-            addCharge(items, 'Hall use' + (duration ? ' (' + durationLabel(duration) + ')' : ''), hallUse);
-            addCharge(items, 'Sound system', 1500);
-            addCharge(items, 'Chairs (' + chairs + ')', chairs * 10);
-            addCharge(items, 'Tables (' + tables + ')', tables * 50);
-        }
-
-        const total = items.reduce((sum, item) => sum + item.amount, 0);
-        const reservationFee = 1000;
-        const remaining = Math.max(0, total - reservationFee);
-
-        chargeList.innerHTML = items.map(function (item) {
-            return '<div><span>' + item.label + '</span><strong>' + peso(item.amount) + '</strong></div>';
-        }).join('');
-
-        totalOutput.textContent = peso(total);
-        balanceOutput.textContent = peso(remaining);
-    }
-
-    [chairInput, tableInput, startInput, endInput].forEach(function (input) {
-        if (!input) return;
-        input.addEventListener('input', updatePaymentSummary);
-        input.addEventListener('change', updatePaymentSummary);
-    });
-
-    document.querySelectorAll('.resource-book-btn').forEach(function (button) {
-        button.addEventListener('click', function () {
-            setTimeout(updatePaymentSummary, 0);
-        });
-    });
-
-    bookingForm.querySelectorAll('[data-next], [data-back]').forEach(function (button) {
-        button.addEventListener('click', function () {
-            setTimeout(updatePaymentSummary, 0);
-        });
-    });
-
-    updatePaymentSummary();
-});
+  $('paymentCancel').addEventListener('click', closeModal);
+  modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && modal.classList.contains('open')) closeModal();
+  });
+})();
 </script>
-
 </body>
 </html>

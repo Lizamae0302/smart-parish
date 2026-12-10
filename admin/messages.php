@@ -13,12 +13,74 @@ $uid = (int)$u['id'];
 
 /*
 |--------------------------------------------------------------------------
-| SELECTED CONVERSATION
+| WEBSITE INQUIRIES (Contact Us form on the landing page)
+| Same table that index.php writes to. Created here too, so this page
+| works even before the first message has been sent.
+|--------------------------------------------------------------------------
+*/
+
+function inquiry_ensure_table(PDO $pdo): void
+{
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS contact_messages (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(100) NOT NULL,
+            email VARCHAR(150) NOT NULL,
+            message TEXT NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'new',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
+}
+
+/* Finds (or creates) the general conversation for a parishioner. */
+function inquiry_general_conversation(PDO $pdo, int $parishionerId): int
+{
+    $find = $pdo->prepare("
+        SELECT id
+        FROM conversations
+        WHERE parishioner_id = ?
+          AND appointment_id IS NULL
+        LIMIT 1
+    ");
+    $find->execute([$parishionerId]);
+
+    $id = (int)($find->fetchColumn() ?: 0);
+
+    if (!$id) {
+        $pdo->prepare("
+            INSERT INTO conversations (parishioner_id, appointment_id, subject)
+            VALUES (?, NULL, ?)
+        ")->execute([$parishionerId, 'General inquiry']);
+
+        $id = (int)$pdo->lastInsertId();
+    }
+
+    return $id;
+}
+
+try {
+    inquiry_ensure_table($pdo);
+} catch (Throwable $e) {
+    error_log('Inquiry table setup failed: ' . $e->getMessage());
+}
+
+
+/*
+|--------------------------------------------------------------------------
+| SELECTED CONVERSATION / INQUIRY
 |--------------------------------------------------------------------------
 */
 
 $selectedId = filter_input(INPUT_GET, 'conversation', FILTER_VALIDATE_INT);
 $selectedId = $selectedId ?: 0;
+
+$inquiryId = filter_input(INPUT_GET, 'inquiry', FILTER_VALIDATE_INT);
+$inquiryId = $inquiryId ?: 0;
+
+if ($inquiryId > 0) {
+    $selectedId = 0; // an inquiry is open, not a chat
+}
 
 
 /*
@@ -34,6 +96,99 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
 
     $action = trim((string)($_POST['action'] ?? ''));
+
+
+    /* ---------- INQUIRY: CHANGE STATUS ---------- */
+
+    if ($action === 'inquiry_status') {
+
+        $id = (int)($_POST['inquiry_id'] ?? 0);
+        $to = (string)($_POST['to'] ?? '');
+
+        if ($id > 0 && in_array($to, ['read', 'handled'], true)) {
+            try {
+                $pdo->prepare("UPDATE contact_messages SET status = ? WHERE id = ?")
+                    ->execute([$to, $id]);
+
+                flash('success', $to === 'handled' ? 'Inquiry marked as handled.' : 'Inquiry reopened.');
+            } catch (Throwable $e) {
+                error_log('Inquiry status failed: ' . $e->getMessage());
+                flash('error', 'Unable to update the inquiry.');
+            }
+        }
+
+        redirect('messages.php?inquiry=' . $id);
+    }
+
+
+    /* ---------- INQUIRY: DELETE ---------- */
+
+    if ($action === 'inquiry_delete') {
+
+        $id = (int)($_POST['inquiry_id'] ?? 0);
+
+        if ($id > 0) {
+            try {
+                $pdo->prepare("DELETE FROM contact_messages WHERE id = ?")->execute([$id]);
+                flash('success', 'Inquiry deleted.');
+            } catch (Throwable $e) {
+                error_log('Inquiry delete failed: ' . $e->getMessage());
+                flash('error', 'Unable to delete the inquiry.');
+            }
+        }
+
+        redirect('messages.php');
+    }
+
+
+    /* ---------- INQUIRY: REPLY IN CHAT (sender has an account) ---------- */
+
+    if ($action === 'inquiry_chat') {
+
+        $id = (int)($_POST['inquiry_id'] ?? 0);
+
+        try {
+
+            $stmt = $pdo->prepare("SELECT id, email FROM contact_messages WHERE id = ? LIMIT 1");
+            $stmt->execute([$id]);
+            $inq = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$inq) {
+                flash('error', 'Inquiry not found.');
+                redirect('messages.php');
+            }
+
+            $match = $pdo->prepare("
+                SELECT id
+                FROM users
+                WHERE role = 'parishioner'
+                  AND LOWER(email) = LOWER(?)
+                LIMIT 1
+            ");
+            $match->execute([$inq['email']]);
+            $parishionerId = (int)($match->fetchColumn() ?: 0);
+
+            if (!$parishionerId) {
+                flash('error', 'No parishioner account uses this email. Please reply by email instead.');
+                redirect('messages.php?inquiry=' . $id);
+            }
+
+            $conversationId = inquiry_general_conversation($pdo, $parishionerId);
+
+            $pdo->prepare("UPDATE contact_messages SET status = 'handled' WHERE id = ?")
+                ->execute([$id]);
+
+            flash('success', 'Inquiry marked as handled. You can reply to the parishioner below.');
+            redirect('messages.php?conversation=' . $conversationId);
+
+        } catch (Throwable $e) {
+
+            error_log('Inquiry chat failed: ' . $e->getMessage());
+
+            flash('error', 'Unable to open the conversation. Please try again.');
+            redirect('messages.php?inquiry=' . $id);
+        }
+    }
 
 
     /* ---------- START A NEW (GENERAL) CONVERSATION ---------- */
@@ -64,27 +219,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             // Reuse the existing general conversation, if any.
-            $find = $pdo->prepare("
-                SELECT id
-                FROM conversations
-                WHERE parishioner_id = ?
-                  AND appointment_id IS NULL
-                LIMIT 1
-            ");
-            $find->execute([$parishionerId]);
-
-            $newId = (int)($find->fetchColumn() ?: 0);
-
-            if (!$newId) {
-                $pdo->prepare("
-                    INSERT INTO conversations
-                        (parishioner_id, appointment_id, subject)
-                    VALUES
-                        (?, NULL, ?)
-                ")->execute([$parishionerId, 'General inquiry']);
-
-                $newId = (int)$pdo->lastInsertId();
-            }
+            $newId = inquiry_general_conversation($pdo, $parishionerId);
 
             redirect('messages.php?conversation=' . $newId);
 
@@ -238,11 +373,81 @@ try {
 
 /*
 |--------------------------------------------------------------------------
+| INQUIRIES: LIST, SELECTED ONE, AND "NEW" COUNT
+|--------------------------------------------------------------------------
+*/
+
+$inquiries        = [];
+$inquiry          = null;
+$inquiryAccountId = 0;
+
+try {
+
+    // Unopened ones first, then newest.
+    $inquiries = $pdo->query("
+        SELECT id, name, email, message, status, created_at
+        FROM contact_messages
+        ORDER BY (status = 'new') DESC, created_at DESC, id DESC
+        LIMIT 200
+    ")->fetchAll(PDO::FETCH_ASSOC);
+
+    if ($inquiryId > 0) {
+
+        foreach ($inquiries as $k => $row) {
+
+            if ((int)$row['id'] !== $inquiryId) {
+                continue;
+            }
+
+            // Opening an unread inquiry marks it as read.
+            if ($row['status'] === 'new') {
+                $pdo->prepare("UPDATE contact_messages SET status = 'read' WHERE id = ? AND status = 'new'")
+                    ->execute([$inquiryId]);
+
+                $inquiries[$k]['status'] = 'read';
+            }
+
+            $inquiry = $inquiries[$k];
+            break;
+        }
+
+        if ($inquiry) {
+            $match = $pdo->prepare("
+                SELECT id
+                FROM users
+                WHERE role = 'parishioner'
+                  AND LOWER(email) = LOWER(?)
+                LIMIT 1
+            ");
+            $match->execute([$inquiry['email']]);
+            $inquiryAccountId = (int)($match->fetchColumn() ?: 0);
+        } else {
+            $inquiryId = 0;
+        }
+    }
+
+} catch (Throwable $e) {
+    error_log('Inquiry list failed: ' . $e->getMessage());
+}
+
+$newInquiries = 0;
+
+foreach ($inquiries as $row) {
+    if ($row['status'] === 'new') {
+        $newInquiries++;
+    }
+}
+
+$activeTab = $inquiryId > 0 ? 'inquiries' : 'chats';
+
+
+/*
+|--------------------------------------------------------------------------
 | AUTO SELECT FIRST CONVERSATION
 |--------------------------------------------------------------------------
 */
 
-if (!$selectedId) {
+if (!$selectedId && $inquiryId === 0) {
     $first = $pdo->query("
         SELECT id
         FROM conversations
@@ -352,6 +557,8 @@ $chatConfig = [
     'icons'          => ['smile' => CHAT_ICON_SMILE],
 ];
 
+$inquiryStatusLabels = ['new' => 'New', 'read' => 'Read', 'handled' => 'Handled'];
+
 ?>
 <!doctype html>
 
@@ -363,7 +570,7 @@ $chatConfig = [
 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title><?= $totalUnread > 0 ? '(' . $totalUnread . ') ' : '' ?>Messages</title>
+<title><?= ($totalUnread + $newInquiries) > 0 ? '(' . ($totalUnread + $newInquiries) . ') ' : '' ?>Messages</title>
 
 <link rel="stylesheet" href="../assets/css/style.css">
 
@@ -374,64 +581,26 @@ $chatConfig = [
    PAGE HEADER
 ========================================================= */
 
-.admin-messages-page .topbar .dashboard-heading {
-    position: relative;
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-.admin-messages-page .dashboard-heading h1 {
-    margin-bottom: 10px;
-}
+.admin-messages-page .topbar .dashboard-heading { position: relative; flex: 1 1 auto; min-width: 0; }
+.admin-messages-page .dashboard-heading h1 { margin-bottom: 10px; }
 
 .admin-messages-page .dashboard-bible-verse {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px 7px;
-    width: max-content;
-    max-width: min(650px, 100%);
-    margin: 0;
-    padding: 0;
-    line-height: 1.5;
-    z-index: 1;
+    position: absolute; top: 100%; left: 0;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px;
+    width: max-content; max-width: min(650px, 100%);
+    margin: 0; padding: 0; line-height: 1.5; z-index: 1;
 }
 
-.admin-messages-page .verse-ornament {
-    color: #C49A4A;
-    font-size: 14px;
-    flex-shrink: 0;
-}
-
-.admin-messages-page .verse-quote {
-    color: #756B61;
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 14px;
-    font-style: italic;
-}
-
-.admin-messages-page .verse-reference {
-    color: #8C6B36;
-    font-size: 14px;
-    font-weight: 600;
-    white-space: nowrap;
-}
+.admin-messages-page .verse-ornament { color: #C49A4A; font-size: 14px; flex-shrink: 0; }
+.admin-messages-page .verse-quote { color: #756B61; font-family: Georgia, "Times New Roman", serif; font-size: 14px; font-style: italic; }
+.admin-messages-page .verse-reference { color: #8C6B36; font-size: 14px; font-weight: 600; white-space: nowrap; }
 
 
 /* =========================================================
    CARD + LAYOUT
 ========================================================= */
 
-.messages-card {
-    margin-top: 34px;
-    padding: 0 !important;
-    overflow: hidden;
-    border-radius: 20px;
-    box-shadow: 0 12px 36px rgba(59, 42, 31, .08);
-}
+.messages-card { margin-top: 34px; padding: 0 !important; overflow: hidden; border-radius: 20px; box-shadow: 0 12px 36px rgba(59, 42, 31, .08); }
 
 .messages-layout {
     display: grid;
@@ -445,18 +614,9 @@ $chatConfig = [
 ========================================================= */
 
 .avatar {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 42px;
-    height: 42px;
-    color: #FFFFFF;
-    border-radius: 50%;
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: .02em;
-    user-select: none;
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    width: 42px; height: 42px; color: #FFFFFF; border-radius: 50%;
+    font-size: 14px; font-weight: 700; letter-spacing: .02em; user-select: none;
 }
 
 .av-0 { background: linear-gradient(135deg, #C9A646, #A47E22); }
@@ -467,303 +627,161 @@ $chatConfig = [
 
 
 /* =========================================================
-   LEFT: CONVERSATION LIST
+   LEFT: LIST
 ========================================================= */
 
-.messages-list {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    background: #FFFEFA;
-    border-right: 1px solid #E7CF82;
-}
+.messages-list { display: flex; flex-direction: column; min-height: 0; background: #FFFEFA; border-right: 1px solid #E7CF82; }
 
-.messages-list-header {
-    flex: 0 0 auto;
-    padding: 20px 18px 14px;
-    border-bottom: 1px solid #F0DFA5;
-}
+.messages-list-header { flex: 0 0 auto; padding: 20px 18px 14px; border-bottom: 1px solid #F0DFA5; }
+.messages-list-header h2 { margin: 0; color: #3B2A1F; font-size: 22px; }
+.messages-list-header p { margin: 4px 0 0; color: #755719; font-size: 12px; }
 
-.messages-list-header h2 {
-    margin: 0;
-    color: #3B2A1F;
-    font-size: 22px;
-}
+/* Chats / Inquiries tabs */
+.list-tabs { display: flex; gap: 6px; margin-top: 14px; padding: 4px; background: #FAF3D7; border: 1px solid #F0DFA5; border-radius: 999px; }
 
-.messages-list-header p {
-    margin: 4px 0 0;
-    color: #755719;
-    font-size: 12px;
+.list-tab {
+    flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 10px; color: #755719; background: transparent; border: 0; border-radius: 999px;
+    cursor: pointer; font-family: inherit; font-size: 12.5px; font-weight: 700;
+    transition: background .15s ease, color .15s ease;
 }
+.list-tab:hover { background: #F6E8C8; }
+.list-tab.active { color: #FFFEFA; background: linear-gradient(135deg, #C9A646, #A47E22); }
+.list-tab:focus-visible { outline: 2px solid #3B2A1F; outline-offset: 2px; }
+
+.tab-count {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 5px;
+    color: #FFFEFA; background: #B58B2A; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+}
+.list-tab.active .tab-count { color: #755719; background: #FFFEFA; }
+.tab-count[hidden] { display: none; }
 
 .conversation-search {
-    display: block;
-    width: 100%;
-    margin-top: 14px;
-    padding: 10px 14px;
-    color: #3B2A1F;
-    background: #FFFFFF;
-    border: 1px solid #E7CF82;
-    border-radius: 999px;
-    outline: none;
-    box-sizing: border-box;
-    font-family: inherit;
-    font-size: 13px;
+    display: block; width: 100%; margin-top: 12px; padding: 10px 14px;
+    color: #3B2A1F; background: #FFFFFF; border: 1px solid #E7CF82; border-radius: 999px;
+    outline: none; box-sizing: border-box; font-family: inherit; font-size: 13px;
 }
+.conversation-search:focus { border-color: #C9A646; box-shadow: 0 0 0 3px rgba(201, 166, 70, .16); }
 
-.conversation-search:focus {
-    border-color: #C9A646;
-    box-shadow: 0 0 0 3px rgba(201, 166, 70, .16);
+.conversation-list,
+.inquiry-list {
+    flex: 1 1 0; min-height: 0; overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: #E0CA85 transparent;
 }
+.inquiry-list[hidden], .conversation-list[hidden] { display: none; }
 
-.conversation-list {
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: #E0CA85 transparent;
+.conversation-item,
+.inquiry-item {
+    position: relative; display: flex; align-items: flex-start; gap: 12px;
+    padding: 14px 16px; color: #3B2A1F; text-decoration: none;
+    border-bottom: 1px solid #F5E9BD; transition: background .15s ease;
 }
+.conversation-item:hover, .inquiry-item:hover { background: #FBF5DD; }
+.conversation-item.active, .inquiry-item.active { background: #F6E8C8; }
+.conversation-item.active::before,
+.inquiry-item.active::before {
+    content: ""; position: absolute; top: 10px; bottom: 10px; left: 0; width: 4px;
+    background: #C9A646; border-radius: 0 4px 4px 0;
+}
+.conversation-item:focus-visible, .inquiry-item:focus-visible { outline: 2px solid #C9A646; outline-offset: -2px; }
+.inquiry-item[hidden] { display: none; }
 
-.conversation-item {
-    position: relative;
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 14px 16px;
-    color: #3B2A1F;
-    text-decoration: none;
-    border-bottom: 1px solid #F5E9BD;
-    transition: background .15s ease;
-}
+.conversation-main { flex: 1 1 auto; min-width: 0; }
+.conversation-top, .conversation-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
-.conversation-item:hover {
-    background: #FBF5DD;
-}
+.conversation-name { overflow: hidden; font-size: 14px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-time { flex: 0 0 auto; color: #8A796A; font-size: 11px; }
 
-.conversation-item.active {
-    background: #F6E8C8;
-}
+.conversation-reference { display: block; margin-top: 2px; overflow: hidden; color: #95701F; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 
-.conversation-item.active::before {
-    content: "";
-    position: absolute;
-    top: 10px;
-    bottom: 10px;
-    left: 0;
-    width: 4px;
-    background: #C9A646;
-    border-radius: 0 4px 4px 0;
-}
+.conversation-bottom { margin-top: 4px; }
 
-.conversation-item:focus-visible {
-    outline: 2px solid #C9A646;
-    outline-offset: -2px;
-}
+.conversation-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; color: #756B61; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
-.conversation-main {
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-.conversation-top,
-.conversation-bottom {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-}
-
-.conversation-name {
-    overflow: hidden;
-    font-size: 14px;
-    font-weight: 700;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.conversation-time {
-    flex: 0 0 auto;
-    color: #8A796A;
-    font-size: 11px;
-}
-
-.conversation-reference {
-    display: block;
-    margin-top: 2px;
-    overflow: hidden;
-    color: #95701F;
-    font-size: 11px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.conversation-bottom {
-    margin-top: 4px;
-}
-
-.conversation-preview {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: #756B61;
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.conversation-item.has-unread .conversation-preview {
-    color: #3B2A1F;
-    font-weight: 600;
-}
+.conversation-item.has-unread .conversation-preview,
+.inquiry-item.is-new .conversation-preview { color: #3B2A1F; font-weight: 600; }
 
 .unread-count {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 20px;
-    height: 20px;
-    padding: 0 6px;
-    color: #FFFEFA;
-    background: #B58B2A;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; height: 20px; padding: 0 6px;
+    color: #FFFEFA; background: #B58B2A; border-radius: 999px; font-size: 11px; font-weight: 700;
 }
 
-.no-conversations {
-    padding: 35px 20px;
-    color: #756B61;
-    font-size: 13px;
-    text-align: center;
-}
+.inq-status { flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
+.inq-status.new     { color: #FFFEFA; background: #B58B2A; }
+.inq-status.read    { color: #755719; background: #FAF3D7; border: 1px solid #E7CF82; }
+.inq-status.handled { color: #3F6245; background: #E7F2E8; border: 1px solid #C7DEC9; }
+
+.no-conversations { padding: 35px 20px; color: #756B61; font-size: 13px; text-align: center; }
 
 
 /* =========================================================
    NEW MESSAGE (pinned to the bottom of the left column)
 ========================================================= */
 
-.messages-list-foot {
-    flex: 0 0 auto;
-    padding: 14px 16px;
-    background: #FFFEFA;
-    border-top: 1px solid #E7CF82;
-}
+.messages-list-foot { flex: 0 0 auto; padding: 14px 16px; background: #FFFEFA; border-top: 1px solid #E7CF82; }
+.messages-list-foot [hidden] { display: none !important; }
+.messages-list-foot .btn { display: block; width: 100%; text-align: center; }
 
-.messages-list-foot [hidden] {
-    display: none !important;
-}
-
-.messages-list-foot .btn {
-    display: block;
-    width: 100%;
-    text-align: center;
-}
-
-.new-message-form {
-    margin: 0 0 10px;
-}
-
-.new-message-form label {
-    display: block;
-    margin-bottom: 6px;
-    color: #755719;
-    font-size: 12px;
-    font-weight: 700;
-}
+.new-message-form { margin: 0 0 10px; }
+.new-message-form label { display: block; margin-bottom: 6px; color: #755719; font-size: 12px; font-weight: 700; }
 
 .new-message-form select {
-    display: block;
-    width: 100%;
-    margin-bottom: 10px;
-    padding: 11px 12px;
-    color: #3B2A1F;
-    background: #FFFFFF;
-    border: 1px solid #DFC56F;
-    border-radius: 11px;
-    outline: none;
-    box-sizing: border-box;
-    font-family: inherit;
-    font-size: 13px;
+    display: block; width: 100%; margin-bottom: 10px; padding: 11px 12px;
+    color: #3B2A1F; background: #FFFFFF; border: 1px solid #DFC56F; border-radius: 11px;
+    outline: none; box-sizing: border-box; font-family: inherit; font-size: 13px;
 }
-
-.new-message-form select:focus {
-    border-color: #C9A646;
-    box-shadow: 0 0 0 3px rgba(201, 166, 70, .16);
-}
-
-.new-message-form .btn + .btn {
-    margin-top: 8px;
-}
+.new-message-form select:focus { border-color: #C9A646; box-shadow: 0 0 0 3px rgba(201, 166, 70, .16); }
+.new-message-form .btn + .btn { margin-top: 8px; }
 
 
 /* =========================================================
    CHAT PANEL
 ========================================================= */
 
-.chat-panel {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: #FFFEFA;
-}
+.chat-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #FFFEFA; }
 
 .chat-header {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 14px 22px;
-    border-bottom: 1px solid #E7CF82;
+    flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 14px 22px; border-bottom: 1px solid #E7CF82;
 }
 
-.chat-user {
-    display: flex;
-    align-items: center;
-    gap: 13px;
-    min-width: 0;
-}
-
-.chat-user .avatar {
-    width: 46px;
-    height: 46px;
-    font-size: 15px;
-}
-
-.chat-user h2 {
-    margin: 0;
-    overflow: hidden;
-    color: #3B2A1F;
-    font-size: 19px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.chat-user p {
-    margin: 3px 0 0;
-    overflow: hidden;
-    color: #755719;
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
+.chat-user { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.chat-user .avatar { width: 46px; height: 46px; font-size: 15px; }
+.chat-user h2 { margin: 0; overflow: hidden; color: #3B2A1F; font-size: 19px; text-overflow: ellipsis; white-space: nowrap; }
+.chat-user p { margin: 3px 0 0; overflow: hidden; color: #755719; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
 .chat-reference {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    padding: 7px 12px;
-    color: #755719;
-    background: #FAF3D7;
-    border: 1px solid #DFC56F;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-    white-space: nowrap;
+    flex: 0 0 auto; display: inline-flex; align-items: center; padding: 7px 12px;
+    color: #755719; background: #FAF3D7; border: 1px solid #DFC56F; border-radius: 999px;
+    font-size: 11px; font-weight: 700; white-space: nowrap;
 }
+
+
+/* =========================================================
+   INQUIRY DETAIL
+========================================================= */
+
+.inquiry-body { flex: 1 1 0; min-height: 0; padding: 24px 22px; overflow-y: auto; background: #FFF9ED; }
+
+.inquiry-card {
+    max-width: 720px; padding: 20px 22px; background: #FFFFFF;
+    border: 1px solid #E7CF82; border-radius: 16px; box-shadow: 0 2px 10px rgba(59, 42, 31, .05);
+}
+.inquiry-card .inq-label { margin: 0 0 8px; color: #95701F; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.inquiry-text { margin: 0; color: #3B2A1F; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
+.inquiry-meta { margin: 14px 0 0; padding-top: 12px; color: #8A796A; border-top: 1px dashed #EBD9A0; font-size: 12px; }
+
+.inquiry-note {
+    max-width: 720px; margin: 16px 0 0; padding: 11px 14px; color: #594217;
+    background: #FAF3D7; border: 1px solid #F0DFA5; border-radius: 12px; font-size: 13px; line-height: 1.5;
+}
+
+.inquiry-actions { display: flex; flex-wrap: wrap; gap: 10px; max-width: 720px; margin-top: 18px; }
+.inquiry-actions form { margin: 0; }
+.inquiry-actions .btn { text-decoration: none; }
+.inquiry-actions .btn.danger-link { color: #9B3B30; }
 
 
 /* =========================================================
@@ -771,147 +789,51 @@ $chatConfig = [
 ========================================================= */
 
 .appointment-summary {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 18px;
-    padding: 9px 22px;
-    color: #594217;
-    background: #FAF3D7;
-    border-bottom: 1px solid #F0DFA5;
-    font-size: 12px;
+    flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px;
+    padding: 9px 22px; color: #594217; background: #FAF3D7; border-bottom: 1px solid #F0DFA5; font-size: 12px;
 }
-
-.appointment-summary strong {
-    color: #3E3015;
-}
+.appointment-summary strong { color: #3E3015; }
 
 
 /* =========================================================
    CHAT BODY
 ========================================================= */
 
-.chat-body-wrap {
-    position: relative;
-    flex: 1 1 0;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    background: #FFF9ED;
-    transition: opacity .15s ease;
-}
-
-.chat-panel.is-loading .chat-body-wrap {
-    opacity: .45;
-}
+.chat-body-wrap { position: relative; flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; background: #FFF9ED; transition: opacity .15s ease; }
+.chat-panel.is-loading .chat-body-wrap { opacity: .45; }
 
 .chat-body {
-    flex: 1 1 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-height: 0;
-    padding: 20px 22px 14px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: #E0CA85 transparent;
+    flex: 1 1 0; display: flex; flex-direction: column; gap: 6px; min-height: 0;
+    padding: 20px 22px 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #E0CA85 transparent;
 }
 
-.day-sep {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin: 10px 0 6px;
-    color: #8A796A;
-    font-size: 11px;
-    font-weight: 600;
-}
+.day-sep { display: flex; align-items: center; gap: 12px; margin: 10px 0 6px; color: #8A796A; font-size: 11px; font-weight: 600; }
+.day-sep::before, .day-sep::after { content: ""; flex: 1; height: 1px; background: #EBD9A0; }
 
-.day-sep::before,
-.day-sep::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: #EBD9A0;
-}
-
-.message-row {
-    display: flex;
-    width: 100%;
-    margin-bottom: 4px;
-}
-
+.message-row { display: flex; width: 100%; margin-bottom: 4px; }
 .message-row.mine   { justify-content: flex-end; }
 .message-row.theirs { justify-content: flex-start; }
+.message-row.is-new { animation: messageIn .22s ease-out; }
 
-.message-row.is-new {
-    animation: messageIn .22s ease-out;
-}
-
-.message-stack {
-    display: flex;
-    flex-direction: column;
-    max-width: min(74%, 640px);
-    min-width: 0;
-}
-
+.message-stack { display: flex; flex-direction: column; max-width: min(74%, 640px); min-width: 0; }
 .message-row.mine   .message-stack { align-items: flex-end; }
 .message-row.theirs .message-stack { align-items: flex-start; }
 
-.message-line {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 100%;
-}
-
-.message-row.mine .message-line {
-    flex-direction: row-reverse;
-}
+.message-line { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.message-row.mine .message-line { flex-direction: row-reverse; }
 
 .message-bubble {
-    min-width: 0;
-    padding: 10px 14px 8px;
-    color: #3B2A1F;
-    background: #FFFFFF;
-    border: 1px solid #E7CF82;
-    border-radius: 4px 18px 18px 18px;
-    box-shadow: 0 2px 8px rgba(59, 42, 31, .05);
-    overflow-wrap: anywhere;
+    min-width: 0; padding: 10px 14px 8px; color: #3B2A1F; background: #FFFFFF;
+    border: 1px solid #E7CF82; border-radius: 4px 18px 18px 18px;
+    box-shadow: 0 2px 8px rgba(59, 42, 31, .05); overflow-wrap: anywhere;
 }
+.message-row.mine .message-bubble { background: linear-gradient(135deg, #F7E6B0, #F0D488); border-color: #E2C56C; border-radius: 18px 4px 18px 18px; }
 
-.message-row.mine .message-bubble {
-    background: linear-gradient(135deg, #F7E6B0, #F0D488);
-    border-color: #E2C56C;
-    border-radius: 18px 4px 18px 18px;
-}
+.message-text { font-size: 14px; line-height: 1.55; }
+.message-meta { display: block; margin-top: 4px; color: #8A796A; font-size: 11px; }
+.message-row.mine .message-meta { color: #7A6224; text-align: right; }
 
-.message-text {
-    font-size: 14px;
-    line-height: 1.55;
-}
-
-.message-meta {
-    display: block;
-    margin-top: 4px;
-    color: #8A796A;
-    font-size: 11px;
-}
-
-.message-row.mine .message-meta {
-    color: #7A6224;
-    text-align: right;
-}
-
-.empty-chat {
-    margin: auto;
-    padding: 30px;
-    color: #756B61;
-    font-size: 14px;
-    line-height: 1.6;
-    text-align: center;
-}
+.empty-chat { margin: auto; padding: 30px; color: #756B61; font-size: 14px; line-height: 1.6; text-align: center; }
 
 
 /* =========================================================
@@ -919,146 +841,46 @@ $chatConfig = [
 ========================================================= */
 
 .react-btn {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    color: #95701F;
-    background: #FFFFFF;
-    border: 1px solid #E7CF82;
-    border-radius: 50%;
-    cursor: pointer;
-    opacity: 0;
-    transform: scale(.88);
-    transition: opacity .12s ease, transform .12s ease, background .12s ease;
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; padding: 0; color: #95701F; background: #FFFFFF;
+    border: 1px solid #E7CF82; border-radius: 50%; cursor: pointer;
+    opacity: 0; transform: scale(.88); transition: opacity .12s ease, transform .12s ease, background .12s ease;
 }
+.message-row:hover .react-btn, .react-btn:focus-visible, .react-btn.open { opacity: 1; transform: none; }
+.react-btn:hover, .react-btn.open { background: #FAF3D7; }
+.react-btn:focus-visible { outline: 2px solid #C9A646; outline-offset: 2px; }
 
-.message-row:hover .react-btn,
-.react-btn:focus-visible,
-.react-btn.open {
-    opacity: 1;
-    transform: none;
-}
+@media (hover: none) { .react-btn { opacity: .8; transform: none; } }
 
-.react-btn:hover,
-.react-btn.open {
-    background: #FAF3D7;
-}
-
-.react-btn:focus-visible {
-    outline: 2px solid #C9A646;
-    outline-offset: 2px;
-}
-
-@media (hover: none) {
-    .react-btn {
-        opacity: .8;
-        transform: none;
-    }
-}
-
-.message-reactions {
-    display: none;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: -6px;
-    padding: 0 10px;
-    position: relative;
-    z-index: 1;
-}
-
-.message-reactions.has {
-    display: flex;
-}
-
-.message-row.mine .message-reactions {
-    justify-content: flex-end;
-}
+.message-reactions { display: none; flex-wrap: wrap; gap: 4px; margin-top: -6px; padding: 0 10px; position: relative; z-index: 1; }
+.message-reactions.has { display: flex; }
+.message-row.mine .message-reactions { justify-content: flex-end; }
 
 .reaction-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 8px 0 6px;
-    color: #755719;
-    background: #FFFFFF;
-    border: 1px solid #E7CF82;
-    border-radius: 999px;
-    box-shadow: 0 1px 4px rgba(59, 42, 31, .12);
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 13px;
-    line-height: 1;
+    display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 6px;
+    color: #755719; background: #FFFFFF; border: 1px solid #E7CF82; border-radius: 999px;
+    box-shadow: 0 1px 4px rgba(59, 42, 31, .12); cursor: pointer; font-family: inherit; font-size: 13px; line-height: 1;
     animation: chipPop .22s ease-out;
 }
-
-.reaction-chip:hover {
-    background: #FAF3D7;
-}
-
-.reaction-chip.mine {
-    background: #FAF0C8;
-    border-color: #C9A646;
-}
-
-.reaction-chip:focus-visible {
-    outline: 2px solid #C9A646;
-    outline-offset: 2px;
-}
-
-.re-count {
-    font-size: 11px;
-    font-weight: 700;
-}
+.reaction-chip:hover { background: #FAF3D7; }
+.reaction-chip.mine { background: #FAF0C8; border-color: #C9A646; }
+.reaction-chip:focus-visible { outline: 2px solid #C9A646; outline-offset: 2px; }
+.re-count { font-size: 11px; font-weight: 700; }
 
 .reaction-picker {
-    position: fixed;
-    z-index: 9999;
-    display: flex;
-    gap: 2px;
-    padding: 6px;
-    background: #FFFFFF;
-    border: 1px solid #E7CF82;
-    border-radius: 999px;
-    box-shadow: 0 10px 30px rgba(59, 42, 31, .22);
+    position: fixed; z-index: 9999; display: flex; gap: 2px; padding: 6px; background: #FFFFFF;
+    border: 1px solid #E7CF82; border-radius: 999px; box-shadow: 0 10px 30px rgba(59, 42, 31, .22);
     animation: chipPop .14s ease-out;
 }
-
-.reaction-picker[hidden] {
-    display: none;
-}
+.reaction-picker[hidden] { display: none; }
 
 .reaction-picker button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    background: transparent;
-    border: 0;
-    border-radius: 50%;
-    cursor: pointer;
-    font-size: 23px;
-    line-height: 1;
+    display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0;
+    background: transparent; border: 0; border-radius: 50%; cursor: pointer; font-size: 23px; line-height: 1;
     transition: transform .12s ease, background .12s ease;
 }
-
-.reaction-picker button:hover,
-.reaction-picker button:focus-visible {
-    background: #FAF3D7;
-    transform: scale(1.22);
-    outline: none;
-}
-
-.reaction-picker button.active {
-    background: #F6E8C8;
-    box-shadow: inset 0 0 0 2px #C9A646;
-}
+.reaction-picker button:hover, .reaction-picker button:focus-visible { background: #FAF3D7; transform: scale(1.22); outline: none; }
+.reaction-picker button.active { background: #F6E8C8; box-shadow: inset 0 0 0 2px #C9A646; }
 
 
 /* =========================================================
@@ -1066,168 +888,63 @@ $chatConfig = [
 ========================================================= */
 
 .jump-latest {
-    position: absolute;
-    bottom: 14px;
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 8px 16px;
-    color: #FFFEFA;
-    background: #B58B2A;
-    border: 0;
-    border-radius: 999px;
-    box-shadow: 0 6px 18px rgba(59, 42, 31, .25);
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 700;
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 8px 16px;
+    color: #FFFEFA; background: #B58B2A; border: 0; border-radius: 999px;
+    box-shadow: 0 6px 18px rgba(59, 42, 31, .25); cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 700;
 }
-
-.jump-latest[hidden] {
-    display: none;
-}
+.jump-latest[hidden] { display: none; }
 
 
 /* =========================================================
    COMPOSER
 ========================================================= */
 
-.chat-form {
-    flex: 0 0 auto;
-    padding: 12px 18px 10px;
-    background: #FFFEFA;
-    border-top: 1px solid #E7CF82;
-}
+.chat-form { flex: 0 0 auto; padding: 12px 18px 10px; background: #FFFEFA; border-top: 1px solid #E7CF82; }
 
 .composer {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    padding: 5px 5px 5px 16px;
-    background: #FFFFFF;
-    border: 1px solid #DFC56F;
-    border-radius: 26px;
-    transition: border-color .15s ease, box-shadow .15s ease;
+    display: flex; align-items: flex-end; gap: 8px; padding: 5px 5px 5px 16px; background: #FFFFFF;
+    border: 1px solid #DFC56F; border-radius: 26px; transition: border-color .15s ease, box-shadow .15s ease;
 }
-
-.composer:focus-within {
-    border-color: #C9A646;
-    box-shadow: 0 0 0 3px rgba(201, 166, 70, .16);
-}
+.composer:focus-within { border-color: #C9A646; box-shadow: 0 0 0 3px rgba(201, 166, 70, .16); }
 
 .composer textarea {
-    display: block;
-    flex: 1;
-    min-height: 24px;
-    max-height: 125px;
-    margin: 9px 0;
-    padding: 0;
-    color: #3B2A1F;
-    background: transparent;
-    border: 0;
-    outline: none;
-    resize: none;
-    font-family: inherit;
-    font-size: 14px;
-    line-height: 1.5;
+    display: block; flex: 1; min-height: 24px; max-height: 125px; margin: 9px 0; padding: 0;
+    color: #3B2A1F; background: transparent; border: 0; outline: none; resize: none;
+    font-family: inherit; font-size: 14px; line-height: 1.5;
 }
 
 .send-btn {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 42px;
-    height: 42px;
-    padding: 0;
-    color: #FFFEFA;
-    background: linear-gradient(135deg, #C9A646, #A47E22);
-    border: 0;
-    border-radius: 50%;
-    cursor: pointer;
-    transition: transform .12s ease, opacity .12s ease;
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    width: 42px; height: 42px; padding: 0; color: #FFFEFA; background: linear-gradient(135deg, #C9A646, #A47E22);
+    border: 0; border-radius: 50%; cursor: pointer; transition: transform .12s ease, opacity .12s ease;
 }
+.send-btn:hover:not(:disabled) { transform: scale(1.06); }
+.send-btn:disabled { cursor: default; opacity: .55; }
+.send-btn:focus-visible { outline: 2px solid #3B2A1F; outline-offset: 2px; }
 
-.send-btn:hover:not(:disabled) {
-    transform: scale(1.06);
-}
+.composer-hint { margin: 6px 0 0 16px; color: #8A796A; font-size: 11px; }
 
-.send-btn:disabled {
-    cursor: default;
-    opacity: .55;
-}
-
-.send-btn:focus-visible {
-    outline: 2px solid #3B2A1F;
-    outline-offset: 2px;
-}
-
-.composer-hint {
-    margin: 6px 0 0 16px;
-    color: #8A796A;
-    font-size: 11px;
-}
-
-@media (hover: none) {
-    .composer-hint {
-        display: none;
-    }
-}
+@media (hover: none) { .composer-hint { display: none; } }
 
 
 /* =========================================================
    EMPTY PANEL + TOAST
 ========================================================= */
 
-.empty-panel {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    flex: 1;
-    padding: 30px;
-    color: #756B61;
-    text-align: center;
-}
+.empty-panel { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; padding: 30px; color: #756B61; text-align: center; }
 
 .empty-panel-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 58px;
-    height: 58px;
-    margin-bottom: 15px;
-    color: #95701F;
-    background: #FAF3D7;
-    border: 1px solid #DFC56F;
-    border-radius: 50%;
-    font-size: 24px;
+    display: flex; align-items: center; justify-content: center; width: 58px; height: 58px; margin-bottom: 15px;
+    color: #95701F; background: #FAF3D7; border: 1px solid #DFC56F; border-radius: 50%; font-size: 24px;
 }
 
-.empty-panel h3 {
-    margin: 0 0 6px;
-    color: #3B2A1F;
-}
-
-.empty-panel p {
-    margin: 0;
-    max-width: 380px;
-    line-height: 1.6;
-}
+.empty-panel h3 { margin: 0 0 6px; color: #3B2A1F; }
+.empty-panel p { margin: 0; max-width: 380px; line-height: 1.6; }
 
 .chat-toast {
-    position: fixed;
-    bottom: 24px;
-    left: 50%;
-    z-index: 10000;
-    max-width: calc(100vw - 32px);
-    padding: 11px 18px;
-    color: #FFF9ED;
-    background: #3B2A1F;
-    border-radius: 12px;
-    box-shadow: 0 10px 28px rgba(59, 42, 31, .3);
-    font-size: 13px;
-    transform: translateX(-50%);
-    animation: messageIn .2s ease-out;
+    position: fixed; bottom: 24px; left: 50%; z-index: 10000; max-width: calc(100vw - 32px); padding: 11px 18px;
+    color: #FFF9ED; background: #3B2A1F; border-radius: 12px; box-shadow: 0 10px 28px rgba(59, 42, 31, .3);
+    font-size: 13px; transform: translateX(-50%); animation: toastIn .2s ease-out;
 }
 
 
@@ -1235,38 +952,13 @@ $chatConfig = [
    MOTION
 ========================================================= */
 
-@keyframes messageIn {
-    from { opacity: 0; transform: translateY(8px); }
-    to   { opacity: 1; transform: none; }
-}
-
-@keyframes chipPop {
-    from { opacity: 0; transform: scale(.6); }
-    to   { opacity: 1; transform: scale(1); }
-}
-
-.chat-toast {
-    animation-name: toastIn;
-}
-
-@keyframes toastIn {
-    from { opacity: 0; transform: translate(-50%, 8px); }
-    to   { opacity: 1; transform: translate(-50%, 0); }
-}
+@keyframes messageIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes chipPop   { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
+@keyframes toastIn   { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
 @media (prefers-reduced-motion: reduce) {
-    .message-row.is-new,
-    .reaction-chip,
-    .reaction-picker,
-    .chat-toast {
-        animation: none;
-    }
-
-    .react-btn,
-    .reaction-picker button,
-    .send-btn {
-        transition: none;
-    }
+    .message-row.is-new, .reaction-chip, .reaction-picker, .chat-toast { animation: none; }
+    .react-btn, .reaction-picker button, .send-btn { transition: none; }
 }
 
 
@@ -1275,58 +967,28 @@ $chatConfig = [
 ========================================================= */
 
 @media (max-width: 900px) {
-
-    .messages-layout {
-        grid-template-columns: 270px minmax(0, 1fr);
-    }
-
+    .messages-layout { grid-template-columns: 270px minmax(0, 1fr); }
 }
 
 @media (max-width: 720px) {
 
-    .admin-messages-page .dashboard-bible-verse {
-        position: static;
-        width: auto;
-        max-width: 100%;
-        margin-top: 3px;
-    }
+    .admin-messages-page .dashboard-bible-verse { position: static; width: auto; max-width: 100%; margin-top: 3px; }
 
-    .messages-card {
-        margin-top: 18px;
-    }
+    .messages-card { margin-top: 18px; }
 
-    .messages-layout {
-        display: block;
-        height: auto;
-    }
+    .messages-layout { display: block; height: auto; }
 
-    .messages-list {
-        max-height: 400px;
-        border-right: 0;
-        border-bottom: 1px solid #E7CF82;
-    }
+    .messages-list { max-height: 460px; border-right: 0; border-bottom: 1px solid #E7CF82; }
 
-    .chat-panel {
-        min-height: 520px;
-    }
+    .chat-panel { min-height: 520px; }
+    .chat-header { padding: 12px 14px; }
 
-    .chat-header {
-        padding: 12px 14px;
-    }
+    .chat-body-wrap { flex: none; }
+    .chat-body { flex: none; height: 380px; padding: 16px 13px 12px; }
 
-    .chat-body-wrap {
-        flex: none;
-    }
+    .inquiry-body { padding: 18px 14px; }
 
-    .chat-body {
-        flex: none;
-        height: 380px;
-        padding: 16px 13px 12px;
-    }
-
-    .message-stack {
-        max-width: 88%;
-    }
+    .message-stack { max-width: 88%; }
 }
 
 </style>
@@ -1389,6 +1051,12 @@ $chatConfig = [
                     unread
                 </span>
 
+                <?php if ($newInquiries > 0): ?>
+                    <a class="badge pending" href="messages.php?inquiry=<?= (int)$inquiries[0]['id'] ?>" style="text-decoration:none;">
+                        <?= $newInquiries ?> new <?= $newInquiries === 1 ? 'inquiry' : 'inquiries' ?>
+                    </a>
+                <?php endif; ?>
+
                 <a class="btn light" href="admin-dashboard.php">
                     ← Back to dashboard
                 </a>
@@ -1420,33 +1088,61 @@ $chatConfig = [
             <div class="messages-layout">
 
 
-                <!-- ================= LEFT: CONVERSATIONS ================= -->
+                <!-- ================= LEFT: CONVERSATIONS / INQUIRIES ================= -->
 
                 <aside class="messages-list">
 
                     <div class="messages-list-header">
 
                         <h2>
-                            Conversations
+                            Messages
                         </h2>
 
                         <p>
-                            Admin ↔ Parishioner
+                            Parishioner chats and website inquiries
                         </p>
+
+                        <div class="list-tabs" role="tablist" aria-label="Message type">
+
+                            <button
+                                class="list-tab<?= $activeTab === 'chats' ? ' active' : '' ?>"
+                                type="button"
+                                role="tab"
+                                data-tab="chats"
+                                aria-selected="<?= $activeTab === 'chats' ? 'true' : 'false' ?>"
+                            >
+                                Chats
+                                <span class="tab-count" id="tabChatsCount"<?= $totalUnread > 0 ? '' : ' hidden' ?>><?= $totalUnread ?></span>
+                            </button>
+
+                            <button
+                                class="list-tab<?= $activeTab === 'inquiries' ? ' active' : '' ?>"
+                                type="button"
+                                role="tab"
+                                data-tab="inquiries"
+                                aria-selected="<?= $activeTab === 'inquiries' ? 'true' : 'false' ?>"
+                            >
+                                Inquiries
+                                <span class="tab-count"<?= $newInquiries > 0 ? '' : ' hidden' ?>><?= $newInquiries ?></span>
+                            </button>
+
+                        </div>
 
                         <input
                             class="conversation-search"
                             id="conversationSearch"
                             type="search"
                             placeholder="Search conversations"
-                            aria-label="Search conversations"
+                            aria-label="Search"
                             autocomplete="off"
                         >
 
                     </div>
 
 
-                    <div class="conversation-list" id="conversationList">
+                    <!-- CHATS -->
+
+                    <div class="conversation-list" id="conversationList"<?= $activeTab === 'chats' ? '' : ' hidden' ?>>
 
                         <?php if (!$conversationItems): ?>
 
@@ -1513,6 +1209,71 @@ $chatConfig = [
                     </div>
 
 
+                    <!-- INQUIRIES (from the landing page Contact Us form) -->
+
+                    <div class="inquiry-list" id="inquiryList"<?= $activeTab === 'inquiries' ? '' : ' hidden' ?>>
+
+                        <?php if (!$inquiries): ?>
+
+                            <div class="no-conversations">
+
+                                <strong>
+                                    No inquiries yet.
+                                </strong>
+
+                                <br><br>
+
+                                Messages sent through the Contact Us form
+                                on the landing page will appear here.
+
+                            </div>
+
+                        <?php endif; ?>
+
+
+                        <?php foreach ($inquiries as $row): ?>
+
+                            <?php
+                                $rowActive = $inquiryId === (int)$row['id'];
+                                $rowStatus = $inquiryStatusLabels[$row['status']] ?? ucfirst((string)$row['status']);
+                                $rowPreview = trim((string)preg_replace('/\s+/', ' ', (string)$row['message']));
+                                if (mb_strlen($rowPreview) > 70) {
+                                    $rowPreview = mb_substr($rowPreview, 0, 70) . '…';
+                                }
+                            ?>
+
+                            <a
+                                class="inquiry-item<?= $rowActive ? ' active' : '' ?><?= $row['status'] === 'new' ? ' is-new' : '' ?>"
+                                href="messages.php?inquiry=<?= (int)$row['id'] ?>"
+                            >
+
+                                <span class="avatar av-<?= (int)$row['id'] % 5 ?>">
+                                    <?= msg_e(chat_initials((string)$row['name'])) ?>
+                                </span>
+
+                                <span class="conversation-main">
+
+                                    <span class="conversation-top">
+                                        <span class="conversation-name"><?= msg_e($row['name']) ?></span>
+                                        <span class="conversation-time"><?= msg_e(date('M j', strtotime((string)$row['created_at']))) ?></span>
+                                    </span>
+
+                                    <span class="conversation-reference"><?= msg_e($row['email']) ?></span>
+
+                                    <span class="conversation-bottom">
+                                        <span class="conversation-preview"><?= msg_e($rowPreview) ?></span>
+                                        <span class="inq-status <?= msg_e((string)$row['status']) ?>"><?= msg_e($rowStatus) ?></span>
+                                    </span>
+
+                                </span>
+
+                            </a>
+
+                        <?php endforeach; ?>
+
+                    </div>
+
+
                     <!-- NEW MESSAGE: very bottom of the left column -->
 
                     <div class="messages-list-foot">
@@ -1562,12 +1323,120 @@ $chatConfig = [
                 </aside>
 
 
-                <!-- ================= RIGHT: CHAT ================= -->
+                <!-- ================= RIGHT: CHAT / INQUIRY ================= -->
 
                 <section class="chat-panel">
 
 
-                    <?php if ($conversation): ?>
+                    <?php if ($inquiry): ?>
+
+
+                        <!-- INQUIRY HEADER -->
+
+                        <div class="chat-header">
+
+                            <div class="chat-user">
+
+                                <span class="avatar av-<?= (int)$inquiry['id'] % 5 ?>">
+                                    <?= msg_e(chat_initials((string)$inquiry['name'])) ?>
+                                </span>
+
+                                <div style="min-width:0;">
+
+                                    <h2>
+                                        <?= msg_e($inquiry['name']) ?>
+                                    </h2>
+
+                                    <p>
+                                        <?= msg_e($inquiry['email']) ?>
+                                    </p>
+
+                                </div>
+
+                            </div>
+
+                            <span class="inq-status <?= msg_e((string)$inquiry['status']) ?>">
+                                <?= msg_e($inquiryStatusLabels[$inquiry['status']] ?? ucfirst((string)$inquiry['status'])) ?>
+                            </span>
+
+                        </div>
+
+
+                        <div class="inquiry-body">
+
+                            <div class="inquiry-card">
+
+                                <p class="inq-label">Website inquiry</p>
+
+                                <p class="inquiry-text"><?= nl2br(msg_e($inquiry['message'])) ?></p>
+
+                                <p class="inquiry-meta">
+                                    Sent <?= msg_e(date('F j, Y \a\t g:i A', strtotime((string)$inquiry['created_at']))) ?>
+                                    through the Contact Us form
+                                </p>
+
+                            </div>
+
+
+                            <?php if ($inquiryAccountId): ?>
+
+                                <p class="inquiry-note">
+                                    This email belongs to a registered parishioner. You can reply
+                                    directly in the chat, and they will be notified.
+                                </p>
+
+                            <?php else: ?>
+
+                                <p class="inquiry-note">
+                                    No parishioner account uses this email address, so replies go by email.
+                                </p>
+
+                            <?php endif; ?>
+
+
+                            <div class="inquiry-actions">
+
+                                <?php if ($inquiryAccountId): ?>
+
+                                    <form method="post">
+                                        <?= csrf_field() ?>
+                                        <input type="hidden" name="action" value="inquiry_chat">
+                                        <input type="hidden" name="inquiry_id" value="<?= (int)$inquiry['id'] ?>">
+                                        <button class="btn" type="submit">Reply in chat</button>
+                                    </form>
+
+                                <?php endif; ?>
+
+                                <a
+                                    class="btn<?= $inquiryAccountId ? ' light' : '' ?>"
+                                    href="mailto:<?= msg_e(rawurlencode((string)$inquiry['email'])) ?>?subject=<?= msg_e(rawurlencode('Re: Your message to the parish office')) ?>"
+                                >
+                                    Reply by email
+                                </a>
+
+                                <form method="post">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="inquiry_status">
+                                    <input type="hidden" name="inquiry_id" value="<?= (int)$inquiry['id'] ?>">
+                                    <input type="hidden" name="to" value="<?= $inquiry['status'] === 'handled' ? 'read' : 'handled' ?>">
+                                    <button class="btn light" type="submit">
+                                        <?= $inquiry['status'] === 'handled' ? 'Reopen' : 'Mark as handled' ?>
+                                    </button>
+                                </form>
+
+                                <form method="post" onsubmit="return confirm('Delete this inquiry? This cannot be undone.');">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="inquiry_delete">
+                                    <input type="hidden" name="inquiry_id" value="<?= (int)$inquiry['id'] ?>">
+                                    <button class="btn light danger-link" type="submit">Delete</button>
+                                </form>
+
+                            </div>
+
+                        </div>
+
+
+                    <?php elseif ($conversation): ?>
 
 
                         <!-- CHAT HEADER -->
@@ -1801,8 +1670,8 @@ $chatConfig = [
 
                             <p>
                                 Choose a parishioner from the
-                                conversation list, or start a new
-                                message.
+                                conversation list, open a website inquiry,
+                                or start a new message.
                             </p>
 
                         </div>
@@ -1859,6 +1728,59 @@ window.ADMIN_CHAT = <?= json_encode($chatConfig, JSON_UNESCAPED_UNICODE | JSON_H
     toggle.addEventListener('click', openPicker);
 
     if (cancel) cancel.addEventListener('click', closePicker);
+
+})();
+
+
+/*
+|--------------------------------------------------------------------------
+| CHATS / INQUIRIES TABS + INQUIRY SEARCH
+|--------------------------------------------------------------------------
+*/
+
+(function () {
+
+    const tabs   = document.querySelectorAll('.list-tab');
+    const chats  = document.getElementById('conversationList');
+    const inbox  = document.getElementById('inquiryList');
+    const search = document.getElementById('conversationSearch');
+
+    if (!tabs.length || !chats || !inbox) return;
+
+    function show(which) {
+
+        tabs.forEach(function (tab) {
+            const on = tab.dataset.tab === which;
+            tab.classList.toggle('active', on);
+            tab.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+
+        chats.hidden = which !== 'chats';
+        inbox.hidden = which !== 'inquiries';
+
+        if (search) {
+            search.placeholder = which === 'chats' ? 'Search conversations' : 'Search inquiries';
+        }
+    }
+
+    tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () { show(tab.dataset.tab); });
+    });
+
+    if (search) {
+        search.addEventListener('input', function () {
+
+            if (inbox.hidden) return;
+
+            const q = search.value.trim().toLowerCase();
+
+            inbox.querySelectorAll('.inquiry-item').forEach(function (item) {
+                item.hidden = q !== '' && item.textContent.toLowerCase().indexOf(q) === -1;
+            });
+        });
+    }
+
+    show(<?= json_encode($activeTab) ?>);
 
 })();
 

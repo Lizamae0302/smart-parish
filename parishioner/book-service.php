@@ -262,6 +262,32 @@ function ensure_booking_tables(
             ENGINE=InnoDB
             DEFAULT CHARSET=utf8mb4
         ");
+
+        // Migrate older databases where the baptism table already exists
+        // but the waiver columns have not yet been added.
+        $waiverColumns = [
+            'waiver_accepted' =>
+                "ALTER TABLE baptism_booking_details
+                 ADD COLUMN waiver_accepted TINYINT(1) NOT NULL DEFAULT 0",
+            'waiver_accepted_at' =>
+                "ALTER TABLE baptism_booking_details
+                 ADD COLUMN waiver_accepted_at DATETIME NULL"
+        ];
+
+        foreach ($waiverColumns as $columnName => $alterSql) {
+            $columnCheck = $pdo->prepare("
+                SELECT COUNT(*)
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'baptism_booking_details'
+                  AND COLUMN_NAME = ?
+            ");
+            $columnCheck->execute([$columnName]);
+
+            if ((int)$columnCheck->fetchColumn() === 0) {
+                $pdo->exec($alterSql);
+            }
+        }
     }
 
 
