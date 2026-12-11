@@ -1407,9 +1407,21 @@ $inquiryStatusLabels = ['new' => 'New', 'read' => 'Read', 'handled' => 'Handled'
 
                                 <?php endif; ?>
 
+                                <?php
+                                    // Open Gmail's compose window addressed to the email
+                                    // supplied by the person who submitted this inquiry.
+                                    $replyEmail = trim((string)($inquiry['email'] ?? ''));
+                                    $replySubject = 'Re: Your message to the parish office';
+                                    $gmailComposeUrl = 'https://mail.google.com/mail/?view=cm&fs=1'
+                                        . '&to=' . rawurlencode($replyEmail)
+                                        . '&su=' . rawurlencode($replySubject);
+                                ?>
                                 <a
                                     class="btn<?= $inquiryAccountId ? ' light' : '' ?>"
-                                    href="mailto:<?= msg_e(rawurlencode((string)$inquiry['email'])) ?>?subject=<?= msg_e(rawurlencode('Re: Your message to the parish office')) ?>"
+                                    href="<?= msg_e($gmailComposeUrl) ?>"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Open Gmail to reply to <?= msg_e($replyEmail) ?>"
                                 >
                                     Reply by email
                                 </a>

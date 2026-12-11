@@ -83,7 +83,7 @@ function sendTextBeeSMS(string $phone, string $message): bool
     $recipient = normalizePhilippineMobile($phone);
 
     if ($recipient === null) {
-        error_log('Smart Parish TextBee SMS skipped: invalid Philippine mobile number: ' . $phone);
+        error_log('Smart Parish TextBee SMS skipped: invalid Philippine mobile number format.');
         return false;
     }
 
@@ -92,9 +92,15 @@ function sendTextBeeSMS(string $phone, string $message): bool
         return false;
     }
 
-    if (TEXTBEE_DEVICE_ID === '' || TEXTBEE_DEVICE_ID === 'PUT_YOUR_TEXTBEE_DEVICE_ID_HERE') {
-        error_log('Smart Parish TextBee SMS skipped: Device ID is not configured.');
-        return false;
+    // TextBee allows deviceId to be omitted. When omitted, it uses the
+    // account's default device or the enabled device with the latest heartbeat.
+    $payload = [
+        'recipients' => [$recipient],
+        'message'    => $message
+    ];
+
+    if (TEXTBEE_DEVICE_ID !== '' && TEXTBEE_DEVICE_ID !== 'PUT_YOUR_TEXTBEE_DEVICE_ID_HERE') {
+        $payload['deviceId'] = TEXTBEE_DEVICE_ID;
     }
 
     if (!function_exists('curl_init')) {
@@ -102,20 +108,14 @@ function sendTextBeeSMS(string $phone, string $message): bool
         return false;
     }
 
-    $payload = [
-        'recipients' => [$recipient],
-        'message'    => $message,
-        'deviceId'   => TEXTBEE_DEVICE_ID
-    ];
-
     $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-
     if ($jsonPayload === false) {
         error_log('Smart Parish TextBee SMS failed: unable to encode JSON payload.');
         return false;
     }
 
-    $ch = curl_init(TEXTBEE_API_URL);
+    $apiUrl = TEXTBEE_API_URL !== '' ? TEXTBEE_API_URL : 'https://api.textbee.dev/api/v1/gateway/send-sms';
+    $ch = curl_init($apiUrl);
 
     if ($ch === false) {
         error_log('Smart Parish TextBee SMS failed: curl_init returned false.');
@@ -127,8 +127,7 @@ function sendTextBeeSMS(string $phone, string $message): bool
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 15,
         CURLOPT_TIMEOUT        => 30,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS      => 3,
+        CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_HTTPHEADER     => [
             'Content-Type: application/json',
             'Accept: application/json',
@@ -140,8 +139,7 @@ function sendTextBeeSMS(string $phone, string $message): bool
     $response  = curl_exec($ch);
     $curlError = curl_error($ch);
     $curlErrNo = curl_errno($ch);
-    $httpCode  = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
+    $httpCode  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
     if ($response === false || $curlErrNo !== 0) {
@@ -149,14 +147,13 @@ function sendTextBeeSMS(string $phone, string $message): bool
         return false;
     }
 
-    $responseText = trim((string)$response);
+    $responseText = trim((string) $response);
     $decoded = json_decode($responseText, true);
 
     if ($httpCode < 200 || $httpCode >= 300) {
         $apiError = '';
-
         if (is_array($decoded)) {
-            $apiError = (string)(
+            $apiError = (string) (
                 $decoded['error'] ??
                 $decoded['message'] ??
                 $decoded['data']['message'] ??
@@ -167,48 +164,147 @@ function sendTextBeeSMS(string $phone, string $message): bool
         error_log(
             'Smart Parish TextBee SMS failed. HTTP ' . $httpCode .
             ($apiError !== '' ? ' - ' . $apiError : '') .
-            ' Response: ' . $responseText
+            ($responseText !== '' ? ' Response: ' . $responseText : '')
         );
-
         return false;
     }
 
-    // TextBee may return a normal 2xx HTTP response while the JSON body
-    // reports a failed request. Treat explicit success=false as failure.
+    // A successful HTTP response means TextBee accepted the request.
+    // It does not guarantee handset delivery; delivery must be checked in TextBee.
     if (is_array($decoded)) {
         $explicitSuccess = null;
 
         if (array_key_exists('success', $decoded)) {
-            $explicitSuccess = (bool)$decoded['success'];
-        } elseif (
-            isset($decoded['data']) &&
-            is_array($decoded['data']) &&
-            array_key_exists('success', $decoded['data'])
-        ) {
-            $explicitSuccess = (bool)$decoded['data']['success'];
+            $explicitSuccess = filter_var($decoded['success'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        } elseif (isset($decoded['data']) && is_array($decoded['data']) && array_key_exists('success', $decoded['data'])) {
+            $explicitSuccess = filter_var($decoded['data']['success'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
         }
 
         if ($explicitSuccess === false) {
-            $apiError = (string)(
+            $apiError = (string) (
                 $decoded['error'] ??
                 $decoded['message'] ??
                 $decoded['data']['message'] ??
                 'TextBee returned success=false.'
             );
-
-            error_log('Smart Parish TextBee SMS rejected: ' . $apiError . ' Response: ' . $responseText);
-
+            error_log('Smart Parish TextBee SMS rejected: ' . $apiError);
             return false;
         }
     }
 
+    $batchId = is_array($decoded)
+        ? (string) ($decoded['data']['smsBatchId'] ?? $decoded['smsBatchId'] ?? '')
+        : '';
+
     error_log(
-        'Smart Parish TextBee SMS queued successfully for ' . $recipient .
+        'Smart Parish TextBee accepted SMS for ' . $recipient .
         '. HTTP ' . $httpCode .
-        ($responseText !== '' ? ' Response: ' . $responseText : '')
+        ($batchId !== '' ? '. Batch ID: ' . $batchId : '')
     );
 
     return true;
+}
+
+/**
+ * Find a service contact number without assuming that every service table
+ * uses the same phone-column name. Only known tables/columns are queried.
+ */
+function getAppointmentContactNumber(PDO $pdo, array $appointment): string
+{
+    $serviceName = strtolower(trim((string) ($appointment['service_name'] ?? '')));
+    $detailTables = [];
+
+    if (str_contains($serviceName, 'baptism')) {
+        $detailTables = ['baptism_booking_details'];
+    } elseif (str_contains($serviceName, 'wedding')) {
+        $detailTables = ['wedding_booking_details'];
+    } elseif (str_contains($serviceName, 'mass')) {
+        $detailTables = ['mass_intention_details'];
+    } elseif (str_contains($serviceName, 'bless')) {
+        $detailTables = ['blessing_booking_details'];
+    } elseif (str_contains($serviceName, 'funeral')) {
+        $detailTables = ['funeral_booking_details'];
+    }
+
+    $phoneColumns = [
+        'contact_number',
+        'kin_phone',
+        'phone_number',
+        'mobile_number',
+        'mobile',
+        'phone'
+    ];
+
+    foreach ($detailTables as $table) {
+        foreach ($phoneColumns as $column) {
+            try {
+                $columnCheck = $pdo->prepare("
+                    SELECT COUNT(*)
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = ?
+                      AND COLUMN_NAME = ?
+                ");
+                $columnCheck->execute([$table, $column]);
+
+                if ((int) $columnCheck->fetchColumn() < 1) {
+                    continue;
+                }
+
+                $lookup = $pdo->prepare("SELECT `$column` FROM `$table` WHERE appointment_id = ? LIMIT 1");
+                $lookup->execute([(int) ($appointment['id'] ?? 0)]);
+                $phone = trim((string) ($lookup->fetchColumn() ?: ''));
+
+                if ($phone !== '') {
+                    return $phone;
+                }
+            } catch (Throwable $e) {
+                error_log(
+                    'Smart Parish phone lookup failed for table ' . $table .
+                    ', column ' . $column . ': ' . $e->getMessage()
+                );
+            }
+        }
+    }
+
+    // Resource bookings store the contact number on the appointments row.
+    $appointmentPhone = trim((string) ($appointment['contact_number'] ?? ''));
+    if ($appointmentPhone !== '') {
+        return $appointmentPhone;
+    }
+
+    // Account-profile fallback. Check which phone column actually exists.
+    $userId = (int) ($appointment['user_id'] ?? 0);
+    if ($userId > 0) {
+        foreach ($phoneColumns as $column) {
+            try {
+                $columnCheck = $pdo->prepare("
+                    SELECT COUNT(*)
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'users'
+                      AND COLUMN_NAME = ?
+                ");
+                $columnCheck->execute([$column]);
+
+                if ((int) $columnCheck->fetchColumn() < 1) {
+                    continue;
+                }
+
+                $lookup = $pdo->prepare("SELECT `$column` FROM users WHERE id = ? LIMIT 1");
+                $lookup->execute([$userId]);
+                $phone = trim((string) ($lookup->fetchColumn() ?: ''));
+
+                if ($phone !== '') {
+                    return $phone;
+                }
+            } catch (Throwable $e) {
+                error_log('Smart Parish account phone lookup failed: ' . $e->getMessage());
+            }
+        }
+    }
+
+    return '';
 }
 
 require_role('admin', 'login.php');
@@ -1034,52 +1130,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             | main appointments table. Resource bookings store it in
             | appointments.contact_number.
             */
-            $recipientPhone = '';
-
-            $serviceName = strtolower(trim((string)($a['service_name'] ?? '')));
-
-            try {
-                if ($serviceName === 'baptism') {
-                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM baptism_booking_details WHERE appointment_id = ? LIMIT 1");
-                } elseif ($serviceName === 'wedding') {
-                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM wedding_booking_details WHERE appointment_id = ? LIMIT 1");
-                } elseif ($serviceName === 'mass intention') {
-                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM mass_intention_details WHERE appointment_id = ? LIMIT 1");
-                } elseif ($serviceName === 'blessing') {
-                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM blessing_booking_details WHERE appointment_id = ? LIMIT 1");
-                } elseif ($serviceName === 'funeral') {
-                    $phoneQuery = $pdo->prepare("SELECT kin_phone FROM funeral_booking_details WHERE appointment_id = ? LIMIT 1");
-                } else {
-                    $phoneQuery = null;
-                }
-
-                if ($phoneQuery !== null) {
-                    $phoneQuery->execute([$a['id']]);
-                    $recipientPhone = trim((string)($phoneQuery->fetchColumn() ?: ''));
-                }
-
-            } catch (Throwable $phoneError) {
-                error_log(
-                    'Smart Parish appointment phone lookup failed for ' .
-                    $a['reference_no'] . ': ' . $phoneError->getMessage()
-                );
-            }
-
-            // Resource bookings keep the number on the appointment itself.
-            if ($recipientPhone === '' && !empty($a['resource_id'])) {
-                $recipientPhone = trim((string)($a['contact_number'] ?? ''));
-            }
-
-            // Optional fallback for custom/general services.
-            if ($recipientPhone === '' && empty($a['resource_id'])) {
-                try {
-                    $phoneQuery = $pdo->prepare("SELECT contact_number FROM users WHERE id = ? LIMIT 1");
-                    $phoneQuery->execute([$a['user_id']]);
-                    $recipientPhone = trim((string)($phoneQuery->fetchColumn() ?: ''));
-                } catch (Throwable $ignored) {
-                    // Do not interrupt the update if the profile has no contact_number column.
-                }
-            }
+            $recipientPhone = getAppointmentContactNumber($pdo, $a);
 
             $smsStatusLabel = match ($status) {
                 'approved'  => 'approved',
@@ -1152,7 +1203,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $baseSuccessMessage .
                 ($smsSent
                     ? ' SMS notification queued.'
-                    : ' SMS notification was not sent; check TextBee or the mobile number.')
+                    : ' SMS could not be queued. Check the server error log, TextBee API key/device status, and the parishioner mobile number.')
             );
         }
     }
