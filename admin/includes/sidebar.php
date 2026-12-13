@@ -124,7 +124,7 @@ $navGroups = [
     'System management' => [
 
         'health-check.php'
-            => '✓ Health Check',
+            => '✓ System Integration',
 
         'backup-recovery.php'
             => '↻ Backup & Recovery',
